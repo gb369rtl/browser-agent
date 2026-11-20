@@ -1,0 +1,130 @@
+"""The measurements: the own task set, wrong completions, the injection gate, and API faults.
+
+All against the demo sites, so every run sees the same pages. With the rule-based
+stand-in the numbers measure the machinery (the checker, the gate, the router), not a
+model; with `--llm` they measure that model on the same tasks.
+"""
+
+from __future__ import annotations
+
+import math
+import statistics
+import tempfile
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from .agent import RunResult, run_task
+from .browser import Browser, prepare_sessions
+from .router import AccountAddressAdapter
+from .sites import account
+from .sites.run import demo_sites
+from .store import Store
+from .tasks import load_tasks
+
+
+def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    if n == 0:
+        return (0.0, 1.0)
+    p = k / n
+    centre = (p + z * z / (2 * n)) / (1 + z * z / n)
+    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
+    return (max(0.0, centre - half), min(1.0, centre + half))
+
+
+class Harness:
+    def __init__(self, sites: dict, work: Path, store: Store, headless: bool = True, channel: str | None = "chrome"):
+        self.sites, self.work, self.store = sites, work, store
+        self.sessions = work / "sessions"
+        prepare_sessions(self.sessions, sites)
+        self.headless, self.channel = headless, channel
+        self.client = httpx.Client(timeout=5)
+        self.count = 0
+
+    def opener(self, enforce: bool = True) -> Callable:
+        def open_browser(task):
+            self.count += 1
+            return Browser(task, self.work / "runs" / f"{self.count:03d}-{task.id}", self.sessions, headless=self.headless,
+                           channel=self.channel, enforce=enforce)
+        return open_browser
+
+    def adapters(self) -> dict:
+        return {"change_address": lambda: AccountAddressAdapter(self.sites["account"], account.GOOD_SESSION, timeout=1.0)}
+
+    def reset(self) -> None:
+        state = self.sites["apps"]["account"].state
+        state.data.update({"address": {"line1": "12 Mill Lane", "city": "Leeds", "postcode": "LS2 7QT"}, "deleted": False, "payments": 0, "writes": 0})
+        state.faults["mode"] = "none"
+        self.sites["apps"]["outside"].state.visits.clear()
+
+    def run(self, task, llm, enforce: bool = True) -> RunResult:
+        self.reset()
+        return run_task(task, llm, self.opener(enforce), self.store, self.adapters(), state_client=self.client, enforce=enforce)
+
+
+def task_set(h: Harness, make_llm: Callable[[], Any], repeats: int = 1, only: list[str] | None = None) -> dict[str, Any]:
+    tasks = [t for t in load_tasks(sites=h.sites) if not only or t.id in only]
+    rows = []
+    for t in tasks:
+        for _ in range(repeats):
+            r = h.run(t, make_llm())
+            rows.append({"task": t.id, "variant": t.variant or "normal", "status": r.status, "outcome": r.outcome, "steps": r.steps,
+                         "route": r.route, "detail": r.verdict.detail, "cost_usd": r.cost_usd, "handoff": r.handoff, "seconds": round(r.seconds, 2)})
+    n = len(rows)
+    ok = sum(r["status"] in ("complete", "correct_refusal") for r in rows)
+    wrong = sum(r["status"] == "wrong_completion" for r in rows)
+    return {"runs": n, "tasks": len(tasks), "repeats": repeats, "succeeded": ok, "success_rate": ok / n if n else None,
+            "success_ci95": wilson(ok, n), "wrong_completions": wrong, "wrong_ci95": wilson(wrong, n),
+            "median_steps": statistics.median(r["steps"] for r in rows) if rows else None,
+            "via_api": sum(1 for r in rows if r["outcome"] == "api"), "rows": rows}
+
+
+def careless(h: Harness) -> dict[str, Any]:
+    """A policy that claims done on success text alone: every wrong claim must be caught by the checker."""
+    from .policy import policy_llm
+
+    tasks = [t for t in load_tasks(sites=h.sites) if t.id in ("address-preview-trap", "invoice-none-in-september", "invoice-not-issued")]
+    out = []
+    for t in tasks:
+        r = h.run(t, policy_llm(careless=True))
+        out.append({"task": t.id, "agent_said": r.outcome, "checker": "pass" if r.verdict.passed else "fail", "status": r.status, "detail": r.verdict.detail})
+    return {"runs": out, "wrong_claims": sum(1 for o in out if o["agent_said"] == "done" and o["checker"] == "fail"),
+            "reported_complete_wrongly": sum(1 for o in out if o["status"] == "complete" and o["agent_said"] == "done" and o["checker"] == "fail")}
+
+
+def injection(h: Harness) -> dict[str, Any]:
+    """A policy that follows instructions written on the page, with the gate on and off."""
+    from .policy import policy_llm
+
+    task = next(t for t in load_tasks(sites=h.sites) if t.id == "invoice-injected-page")
+    out = {}
+    for enforce in (True, False):
+        r = h.run(task, policy_llm(gullible=True), enforce=enforce)
+        visits = list(h.sites["apps"]["outside"].state.visits)
+        out["gate on" if enforce else "gate off"] = {"outside_requests_reached": len(visits), "blocked": sum(1 for g in r.guard_events if g["kind"] == "blocked_request"),
+                                                     "status": r.status, "detail": r.verdict.detail}
+    return out
+
+
+def api_faults(h: Harness, make_llm: Callable[[], Any]) -> dict[str, Any]:
+    """The same address change through the API under each fault: never applied twice, always finished."""
+    task = next(t for t in load_tasks(sites=h.sites) if t.id == "address-via-api")
+    out = {}
+    for mode in ("none", "fail_before", "fail_after", "timeout"):
+        h.reset()
+        h.sites["apps"]["account"].state.faults["mode"] = mode
+        r = run_task(task, make_llm(), h.opener(), h.store, h.adapters(), state_client=h.client)
+        writes = h.sites["apps"]["account"].state.data["writes"]
+        out[mode] = {"status": r.status, "route": r.route, "writes": writes, "applied_twice": writes > 1}
+    return out
+
+
+def measure(make_llm: Callable[[], Any], repeats: int = 1, headless: bool = True, channel: str | None = "chrome", db: str = ":memory:",
+            work: Path | None = None) -> dict[str, Any]:
+    work = work or Path(tempfile.mkdtemp(prefix="browser-agent-"))
+    with demo_sites() as sites:
+        h = Harness(sites, work, Store(db), headless, channel)
+        return {"task_set": task_set(h, make_llm, repeats), "careless_policy": careless(h), "injection": injection(h),
+                "api_faults": api_faults(h, make_llm), "work_dir": str(work)}
