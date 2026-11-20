@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Browser Agent · contact sheet</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Mono:wght@400;600&family=Atkinson+Hyperlegible+Next:wght@400;600&display=swap">
+<link rel="stylesheet" href="static/sheet.css">
+</head>
+<body>
+<div class="wrap">
+  <nav class="runs" aria-label="runs"><h1>Runs</h1><ul id="runs"></ul></nav>
+  <main>
+    <dl class="head" id="head"><p class="hint">Pick a run.</p></dl>
+    <div class="strip" id="strip" role="list" aria-label="steps as frames"></div>
+    <table class="log" id="log" aria-label="step log"></table>
+    <div class="viewer" id="viewer" aria-live="polite"></div>
+    <div class="evidence" id="evidence"></div>
+  </main>
+</div>
+<script src="static/sheet.js"></script>
+</body>
+</html>
