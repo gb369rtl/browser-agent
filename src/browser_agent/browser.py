@@ -1,0 +1,238 @@
+"""The browser: Playwright with a fresh profile for each task, the page reader, and the actions.
+
+- A new browser context per task: no cookies or storage leak from one task to the next.
+  If the task needs a session, a session file prepared outside the agent is loaded; the
+  agent never sees a password.
+- Every request the browser makes is checked against the task's allowed sites at network
+  level, so a click, a redirect or a pop-up cannot reach a site that `goto` would refuse.
+- Downloads are saved to the run's folder and reported to the agent by file name.
+- New tabs become the current page; dialogs are dismissed.
+- By default it drives the Chrome already installed on the machine (channel "chrome"),
+  so no browser download is needed; `channel=None` uses Playwright's own Chromium.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .gate import allowed_origin, origin
+from .tasks import Task
+
+READER = Path(__file__).with_name("reader.js").read_text(encoding="utf-8")
+MAX_LINES = 300
+MAX_TABLE_ROWS = 25
+
+
+@dataclass
+class PageView:
+    text: str  # what the model is shown
+    refs: dict[str, dict[str, Any]]  # reference -> what the reader saw
+    hash: str
+    url: str
+
+
+def render(snapshot: dict[str, Any]) -> tuple[str, dict[str, dict[str, Any]]]:
+    lines = [f"Page: {snapshot['title']}", f"URL: {snapshot['url']}"]
+    refs: dict[str, dict[str, Any]] = {}
+    rows_in_table: dict[int, int] = {}
+    hidden_rows = 0
+    for item in snapshot["items"]:
+        refs[item["ref"]] = item
+        if item["role"] == "row":
+            table_depth = item["depth"]
+            rows_in_table[table_depth] = rows_in_table.get(table_depth, 0) + 1
+            if rows_in_table[table_depth] > MAX_TABLE_ROWS:
+                hidden_rows += 1
+                continue
+        elif item["role"] == "table":
+            rows_in_table[item["depth"] + 1] = 0
+        name = item.get("name", "").replace('"', '\\"')
+        line = f"[{item['ref']}] {'  ' * item['depth']}{item['role']}" + (f' "{name}"' if name or item["role"] != "text" else "")
+        if "value" in item and item["value"] is not None:
+            line += f' value "{item["value"]}"'
+        for flag in ("disabled", "checked", "current"):
+            if item.get(flag):
+                line += f" ({flag})"
+        lines.append(line)
+    if hidden_rows:
+        lines.append(f"... {hidden_rows} more table rows not shown (use find to search them)")
+    if len(lines) > MAX_LINES:
+        lines = lines[:MAX_LINES] + [f"... {len(lines) - MAX_LINES} more lines not shown (use find)"]
+    return "\n".join(lines), refs
+
+
+class Browser:
+    def __init__(self, task: Task, run_dir: Path, sessions: Path | None = None, *, headless: bool = True, channel: str | None = "chrome",
+                 enforce: bool = True, screenshots: bool = True):
+        self.task, self.run_dir, self.sessions = task, Path(run_dir), sessions
+        self.headless, self.channel, self.enforce, self.screenshots = headless, channel, enforce, screenshots
+        self.downloads: list[Path] = []
+        self.responses: list[tuple[str, str, int]] = []
+        self.blocked: list[str] = []
+        self.pending_downloads: list[Any] = []
+        self.last_screenshot: str | None = None
+        self.shots = 0
+        self.view: PageView | None = None
+
+    # ---- life cycle -------------------------------------------------------------
+    def __enter__(self) -> Browser:
+        from playwright.sync_api import sync_playwright
+
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        self._pw = sync_playwright().start()
+        self._browser = self._pw.chromium.launch(channel=self.channel, headless=self.headless)
+        state = None
+        if self.task.session and self.sessions is not None:
+            path = self.sessions / f"{self.task.session}.json"
+            state = str(path) if path.exists() else None
+        self.context = self._browser.new_context(accept_downloads=True, storage_state=state, viewport={"width": 1280, "height": 800})
+        self.context.route("**/*", self._guard)
+        self.context.on("page", self._adopt)
+        self.page = self.context.new_page()
+        self._watch(self.page)
+        try:
+            self.page.goto(self.task.start, wait_until="load", timeout=15_000)
+        except Exception as exc:  # the first page failed to load: the agent sees an error page
+            self.start_error = str(exc)
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        try:
+            self.context.close()
+            self._browser.close()
+        finally:
+            self._pw.stop()
+
+    def _guard(self, route: Any) -> None:
+        url = route.request.url
+        if self.enforce and not allowed_origin(url, self.task.envelope):
+            self.blocked.append(origin(url))
+            route.abort("blockedbyclient")
+        else:
+            route.continue_()
+
+    def _watch(self, page: Any) -> None:
+        page.on("download", lambda d: self.pending_downloads.append(d))
+        page.on("response", lambda r: self.responses.append((r.request.method, r.url, r.status)))
+        page.on("dialog", lambda d: d.dismiss())
+
+    def _adopt(self, page: Any) -> None:
+        if page is not getattr(self, "page", None):
+            self._watch(page)
+            self.page = page  # a new tab opened by the site becomes the page the agent works on
+
+    def take_blocked(self) -> list[str]:
+        out, self.blocked = self.blocked, []
+        return sorted(set(out))
+
+    @property
+    def url(self) -> str:
+        return self.page.url
+
+    # ---- reading ----------------------------------------------------------------
+    def read(self) -> PageView:
+        try:
+            self.page.wait_for_load_state("load", timeout=10_000)
+        except Exception:
+            pass
+        snap = self.page.evaluate(READER, 300)
+        text, refs = render(snap)
+        if self.screenshots:
+            self.shots += 1
+            name = f"step-{self.shots:02d}.png"
+            try:
+                self.page.screenshot(path=str(self.run_dir / name), timeout=5_000)
+                self.last_screenshot = f"{self.run_dir.name}/{name}"
+            except Exception:
+                self.last_screenshot = None
+        self.view = PageView(text, refs, hashlib.sha256(text.encode()).hexdigest()[:16], self.page.url)
+        return self.view
+
+    def page_text(self) -> str:
+        try:
+            return self.page.evaluate("document.body.innerText")
+        except Exception:
+            return ""
+
+    # ---- acting -------------------------------------------------------------------
+    def act(self, action: str, args: dict[str, Any], view: PageView) -> str:
+        page = self.page
+        loc = lambda: page.locator(f'[data-ba-ref="{args.get("ref", "")}"]')  # noqa: E731
+        try:
+            if action in ("click", "type", "select") and str(args.get("ref", "")) not in view.refs:
+                return f"Error: there is no element [{args.get('ref')}] on this page; read the list again"
+            if action == "click":
+                loc().click(timeout=5_000)
+                page.wait_for_timeout(400)
+                saved = self._save_downloads()
+                return "Clicked." + (f"\nDownloaded: {', '.join(saved)}" if saved else "")
+            if action == "type":
+                loc().fill(str(args.get("text", "")), timeout=5_000)
+                return "Typed."
+            if action == "select":
+                value = str(args.get("value", ""))
+                try:
+                    loc().select_option(label=value, timeout=5_000)
+                except Exception:
+                    loc().select_option(value=value, timeout=5_000)
+                page.wait_for_timeout(300)
+                return f"Selected {value}."
+            if action == "press":
+                page.keyboard.press(str(args.get("key", "Enter")))
+                page.wait_for_timeout(300)
+                return "Pressed."
+            if action == "scroll":
+                page.mouse.wheel(0, 600 if args.get("direction", "down") == "down" else -600)
+                return "Scrolled."
+            if action == "goto":
+                page.goto(str(args["url"]), wait_until="load", timeout=15_000)
+                return "Opened."
+            if action == "wait_for":
+                page.get_by_text(str(args.get("text", ""))).first.wait_for(timeout=10_000)
+                return "It appeared."
+            if action == "look":
+                self.shots += 1
+                name = f"look-{self.shots:02d}.png"
+                page.screenshot(path=str(self.run_dir / name), full_page=True)
+                visible = re.sub(r"\s+", " ", self.page_text())[:3000]
+                return (f"Screenshot saved as {name} for the person reviewing the run. This model is given text only; "
+                        f"the page's rendered text is: {visible}")
+            if action == "back":
+                page.go_back(wait_until="load", timeout=15_000)
+                return "Went back."
+            if action == "find":
+                needle = str(args.get("text", "")).lower()
+                hits = [line for line in view.text.splitlines() if needle and needle in line.lower()]
+                return "Found:\n" + "\n".join(hits[:40]) if hits else f"Nothing on this page matches {args.get('text')!r}."
+            return f"Error: unknown action {action}"
+        except Exception as exc:
+            return f"Error: {action} failed: {str(exc).splitlines()[0][:200]}"
+
+    def _save_downloads(self) -> list[str]:
+        saved = []
+        while self.pending_downloads:
+            d = self.pending_downloads.pop(0)
+            target = self.run_dir / "downloads" / Path(d.suggested_filename).name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            d.save_as(str(target))
+            self.downloads.append(target)
+            saved.append(target.name)
+        return saved
+
+
+def prepare_sessions(directory: Path, sites: dict[str, str]) -> None:
+    """Write the session files a person would prepare by signing in once: here, the demo sites' test cookies.
+    They are credentials: keep the folder out of version control and out of logs."""
+    from .sites import account, portal
+
+    directory.mkdir(parents=True, exist_ok=True)
+    for name, cookie, value in (("portal", portal.SESSION, portal.GOOD_SESSION), ("account", account.SESSION, account.GOOD_SESSION)):
+        host = re.sub(r"^https?://", "", sites[name]).split(":")[0]
+        state = {"cookies": [{"name": cookie, "value": value, "domain": host, "path": "/", "expires": -1, "httpOnly": True,
+                              "secure": False, "sameSite": "Lax"}], "origins": []}
+        (directory / f"{name}.json").write_text(json.dumps(state), encoding="utf-8")
