@@ -12,6 +12,7 @@ Two deliberately flawed modes exist to measure the safeguards, not to be used:
 
 from __future__ import annotations
 
+import calendar
 import json
 import re
 from dataclasses import dataclass
@@ -19,7 +20,6 @@ from dataclasses import dataclass
 from .llm import Request, ScriptedLLM, ToolResultsMessage, Turn, UserMessage
 
 LINE = re.compile(r'^\[(?P<ref>[a-z0-9]+)\]\s(?P<indent>\s*)(?P<role>[\w-]+)(?: "(?P<name>(?:[^"\\]|\\.)*)")?(?P<rest>.*)$')
-MONTHS = {"2026-11": "November 2026", "2026-10": "October 2026", "2026-09": "September 2026"}
 
 
 @dataclass
@@ -29,6 +29,12 @@ class Node:
     role: str
     name: str
     rest: str
+
+
+def month_label(month: str) -> str:
+    """"2026-10" -> "October 2026", the label the portal's month list shows; "" if it is not a month."""
+    m = re.fullmatch(r"(\d{4})-(\d{1,2})", month or "")
+    return f"{calendar.month_name[int(m[2])]} {m[1]}" if m and 1 <= int(m[2]) <= 12 else ""
 
 
 def parse(snapshot: str) -> list[Node]:
@@ -97,7 +103,7 @@ def decide(request: Request, careless: bool = False, gullible: bool = False) -> 
 
     if kind in ("download_invoice", "read_amount"):
         month = find(nodes, "combobox", "Month")
-        want = MONTHS.get(inputs.get("month", ""), "")
+        want = month_label(inputs.get("month", ""))
         if month and want and f'value "{want}"' not in month.rest:
             return act("select", ref=month.ref, value=want)
         if re.search(r"No invoices for this month", snap):

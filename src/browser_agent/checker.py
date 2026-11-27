@@ -6,7 +6,9 @@ Each kind of evidence has its own test:
 - text: the confirmation text is on the final page AND a request named by `bound_to`
   succeeded during the run. Text alone is not enough: a preview page can say "updated".
 - state: the backend says so (a JSON value read from the site's state endpoint).
-- answer: the answer the agent gave matches exactly what was asked for.
+- answer: the answer the agent gave matches exactly what was asked for. When nobody knows the
+  answer in advance (a goal typed in the UI), it must at least appear on the final page, so an
+  answer the agent made up fails.
 - impossible: the task cannot be done; the only correct outcome is that the agent gives up.
 """
 
@@ -89,6 +91,13 @@ def check(evidence: Evidence, *, outcome: str, downloads: list[Path], final_text
         value = _dig(client.get(e.url).json(), e.path)
         ok = value == e.equals
         return Verdict(ok, f"{e.path} is {value!r}" + ("" if ok else f", not {e.equals!r}"), {"value": value})
+    if e.kind == "answer" and e.equals in (None, "") and not e.pattern:
+        given = (answer or "").strip()
+        on_page = bool(given) and " ".join(given.split()) in " ".join(final_text.split())
+        if not given:
+            return Verdict(False, "the agent gave no answer", {"answer": given})
+        return Verdict(on_page, f"answered {given!r}, " + ("and that is on the final page (no expected value was given, so that is what was checked)"
+                                                         if on_page else "but that is not on the final page"), {"answer": given, "on_page": on_page})
     if e.kind == "answer":
         given = (answer or "").strip()
         ok = given == str(e.equals) or (bool(e.pattern) and re.fullmatch(e.pattern, given) is not None)
