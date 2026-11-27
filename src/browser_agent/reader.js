@@ -2,7 +2,9 @@
 // Roles and names follow the accessibility tree's rules closely enough for this purpose: explicit role first,
 // then the element's implicit role; the name from aria-labelledby, aria-label, a <label>, alt or title, then text.
 // Anything not rendered (display:none, visibility:hidden, aria-hidden, zero size, or placed off-screen) is skipped,
-// so text hidden from people is also hidden from the agent.
+// so text hidden from people is also hidden from the agent. So is text a person cannot read where it is: smaller than
+// 4 px, nearly transparent, or with a contrast against its background under 1.5:1 (light blue on yellow, white on
+// near-white). A background image or gradient makes the backdrop unknown, and then the text is kept.
 // Frames: one from the same site is read like the rest of the page, its items indented under a "frame" item and
 // carrying the frame's id, so an action can reach them. One from another site cannot be read from here; it is
 // named by its origin and title, so the agent (and the gate) can tell that a card form or a bot check is there.
@@ -17,7 +19,7 @@
   const KEEP = new Set([...INTERACTIVE, "heading", "navigation", "main", "table", "row", "cell", "columnheader", "dialog", "alert", "status", "text", "img", "group"]);
   const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
   const visible = (el) => {
-    if (el.closest("[aria-hidden=true]") || el.hidden) return false;
+    if (el.closest("[aria-hidden=true]") || el.hidden || faint.has(el)) return false;
     const win = el.ownerDocument.defaultView || window;   // an element in a frame is styled and placed by its frame
     const st = win.getComputedStyle(el);
     if (st.display === "none" || st.visibility === "hidden" || +st.opacity === 0) return false;
@@ -26,9 +28,48 @@
     if (r.right < 0 || r.left > win.innerWidth + 2000) return false;   // pushed off-screen: a classic hiding place
     return true;
   };
+  // ---- text too faint or too small to see -----------------------------------------------------------------------
+  const rgba = (c) => {
+    const m = /rgba?\(([^)]+)\)/.exec(c || "");
+    if (!m) return null;
+    const [r, g, b, a = 1] = m[1].split(/[\s,/]+/).filter(Boolean).map(Number);
+    return [r, g, b, a];
+  };
+  const lum = ([r, g, b]) => {
+    const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+  };
+  const backdrop = (el) => {   // the colour behind el's text, or null when an image or gradient makes it unknown
+    for (let e = el; e; e = e.parentElement) {
+      const st = e.ownerDocument.defaultView.getComputedStyle(e);
+      if (st.backgroundImage && st.backgroundImage !== "none") return null;
+      const c = rgba(st.backgroundColor);
+      if (c && c[3] > 0.5) return c;
+    }
+    return [255, 255, 255, 1];
+  };
+  const ownText = (el) => [...el.childNodes].some((x) => x.nodeType === 3 && x.textContent.trim());
+  const unreadable = (el) => {
+    const st = el.ownerDocument.defaultView.getComputedStyle(el);
+    if (parseFloat(st.fontSize) < 4) return true;
+    const fg = rgba(st.color);
+    if (!fg) return false;
+    if (fg[3] < 0.1) return true;
+    const bg = backdrop(el);
+    if (!bg) return false;
+    const [a, b] = [lum(fg), lum(bg)];
+    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) < 1.5;
+  };
   const docOf = (frameEl) => { try { return frameEl.contentDocument; } catch (_) { return null; } };   // null: another site's
   const docs = [document];   // the page and every frame of the same site in it, to clear old references from
   for (let i = 0; i < docs.length; i++) docs[i].querySelectorAll("iframe, frame").forEach((f) => { const d = docOf(f); if (d) docs.push(d); });
+  // Elements whose own text cannot be read: skipped, and their text taken out of any name that includes it.
+  const faint = new Set();
+  for (const d of docs) for (const el of d.body ? d.body.querySelectorAll("*") : []) if (ownText(el) && unreadable(el)) faint.add(el);
+  const withoutFaint = (el, text) => {
+    for (const f of faint) if (f !== el && el.contains(f)) text = text.replace(clean(f.textContent), "");
+    return text;
+  };
   let focusedEl = document.activeElement;
   while (focusedEl && /^I?FRAME$/.test(focusedEl.tagName) && docOf(focusedEl)) focusedEl = docOf(focusedEl).activeElement;
   const roleOf = (el) => {
@@ -52,7 +93,7 @@
     if (el.tagName === "INPUT") return clean(el.value || el.getAttribute("title"));
     if (role === "table") return clean(el.querySelector("caption")?.textContent || el.getAttribute("title"));
     if (!FROM_CONTENT.has(role)) return clean(el.getAttribute("title"));   // landmarks, groups, dialogs: named by a label only
-    return clean(el.innerText || el.textContent || el.getAttribute("title")).slice(0, maxText);
+    return clean(withoutFaint(el, clean(el.innerText || el.textContent || el.getAttribute("title")))).slice(0, maxText);
   };
 
   // A form control carries its form: how and where the form sends, and the button Enter would press (the form's first
