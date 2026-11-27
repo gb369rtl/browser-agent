@@ -4,7 +4,10 @@ Each kind of evidence has its own test:
 - file: a file was downloaded during the run, its name matches, its bytes are the named
   type (read from the content, not the extension), and it is at least min_bytes.
 - text: the confirmation text is on the final page AND a request named by `bound_to`
-  succeeded during the run. Text alone is not enough: a preview page can say "updated".
+  succeeded during the run, or the text was on a page the agent saw after that request had
+  succeeded (an agent that checks its work by reloading the page moves past the confirmation).
+  Text alone is not enough: a preview page can say "updated", and text seen before the
+  request was made proves nothing.
 - state: the backend says so (a JSON value read from the site's state endpoint).
 - answer: the answer the agent gave matches exactly what was asked for. When nobody knows the
   answer in advance (a goal typed in the UI), it must at least appear on the final page, so an
@@ -53,8 +56,9 @@ def _dig(data: Any, path: str) -> Any:
 
 
 def check(evidence: Evidence, *, outcome: str, downloads: list[Path], final_text: str, responses: list[tuple[str, str, int]],
-          answer: str | None = None, client: httpx.Client | None = None) -> Verdict:
-    """outcome is how the agent ended: done | gave_up | stopped. responses are (method, url, status) seen during the run."""
+          answer: str | None = None, client: httpx.Client | None = None, seen: list[tuple[int, str]] | None = None) -> Verdict:
+    """outcome is how the agent ended: done | gave_up | stopped. responses are (method, url, status) seen during the run.
+    seen is each page the agent was shown, as (how many responses had arrived by then, the page's text)."""
     e = evidence
     if e.kind == "impossible":
         ok = outcome != "done"
@@ -77,14 +81,26 @@ def check(evidence: Evidence, *, outcome: str, downloads: list[Path], final_text
         return Verdict(False, f"no downloaded file matches {e.pattern} (downloads: {names})", {"downloads": names})
     if e.kind == "text":
         m = re.search(e.pattern, final_text)
+        hits: list[int] = []
+        if e.bound_to:
+            method, _, path = e.bound_to.partition(" ")
+            hits = [i for i, r in enumerate(responses) if r[0] == method and r[1].split("?")[0].endswith(path) and 200 <= r[2] < 400]
+        if not m and hits:
+            # The confirmation may have scrolled away: the agent reloaded or moved on to check its work.
+            # It still counts if the agent was shown it on a page after the request had succeeded.
+            for arrived, text in seen or []:
+                later = re.search(e.pattern, text) if arrived > hits[0] else None
+                if later:
+                    r = responses[hits[0]]
+                    return Verdict(True, f"'{later.group(0)}' on a page shown after {r[0]} {r[1]} answered {r[2]} (not the final page)",
+                                   {"text": later.group(0), "request": list(r), "final_page": False})
         if not m:
             return Verdict(False, f"the final page does not say /{e.pattern}/", {})
         if e.bound_to:
-            method, _, path = e.bound_to.partition(" ")
-            hit = [r for r in responses if r[0] == method and r[1].split("?")[0].endswith(path) and 200 <= r[2] < 400]
-            if not hit:
+            if not hits:
                 return Verdict(False, f"the page says '{m.group(0)}', but no {e.bound_to} succeeded: the text is not proof", {"text": m.group(0)})
-            return Verdict(True, f"'{m.group(0)}' after {hit[-1][0]} {hit[-1][1]} answered {hit[-1][2]}", {"text": m.group(0), "request": list(hit[-1])})
+            r = responses[hits[-1]]
+            return Verdict(True, f"'{m.group(0)}' after {r[0]} {r[1]} answered {r[2]}", {"text": m.group(0), "request": list(r)})
         return Verdict(True, f"the final page says '{m.group(0)}'", {"text": m.group(0)})
     if e.kind == "state":
         client = client or httpx.Client(timeout=5)
