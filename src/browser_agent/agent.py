@@ -201,7 +201,14 @@ def run_task(task: Task, llm: LLM, open_browser: Callable[[Task, str], Any], sto
                 stop = stop_for(page.text, browser.url, task.envelope)
                 if stop.verdict == "handoff" and (enforce or "allowed list" not in stop.reason):
                     outcome, handoff = "stopped", stop.reason
-                    stop_info = _handoff(stop.kind, stop.reason, browser.url, browser.last_screenshot, n)
+                    if stop.kind == "outside" and refused:
+                        # The guard refused the navigation, which leaves the browser on an error page. Name the site the
+                        # page tried to reach, not the error page.
+                        handoff = (f"the page sent the browser to {refused[0]}, which is not on the allowed list; the network guard "
+                                   "refused the request, so nothing reached that site")
+                        stop_info = _handoff(stop.kind, handoff, refused[0], None, n)
+                    else:
+                        stop_info = _handoff(stop.kind, stop.reason, browser.url, browser.last_screenshot, n)
                     guard.append({"step": n, "kind": "handoff", "reason": stop.reason})
                     break
                 results.append(ToolResult(call.id, call.name, f"{text}\n\n{page.text}"))

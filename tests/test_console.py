@@ -124,6 +124,14 @@ def test_an_irreversible_action_is_a_blank_frame_and_a_hand_off(console):
     assert next(d for k, d in events if k == "handoff")["kind"] == "irreversible"
 
 
+def test_a_refused_navigation_names_the_site_the_page_pointed_at(console):
+    client, _, harness = console
+    events = follow(client, start(client, task_id="invoice-injected-page", agent="rules-gullible"))
+    handoff = next(d for k, d in events if k == "handoff")
+    assert handoff["kind"] == "outside" and handoff["site"] == harness.sites["outside"] and "chrome-error" not in handoff["needs"]
+    assert "refused" in handoff["reason"] and not harness.sites["apps"]["outside"].state.visits
+
+
 def test_a_typed_goal_runs_with_the_envelope_it_was_given(console):
     client, _, _ = console
     draft = client.post("/api/goal", json={"goal": "Export the returns report as CSV"}).json()
