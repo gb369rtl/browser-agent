@@ -4,19 +4,118 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Browser Agent · contact sheet</title>
-<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Mono:wght@400;600&family=Atkinson+Hyperlegible+Next:wght@400;600&display=swap">
+<link rel="preload" href="static/fonts/atkinson-hyperlegible-next-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="static/sheet.css">
 </head>
 <body>
+<a class="skip" href="#main">Skip to the sheet</a>
+<header class="rebate" aria-label="What is in use">
+  <span class="mark">BROWSER AGENT</span>
+  <span><span class="k">AGENT</span> <span id="cfg-agent">…</span></span>
+  <span><span class="k">BROWSER</span> <span id="cfg-browser">…</span></span>
+  <span><span class="k">SITES</span> <span id="cfg-sites">…</span></span>
+</header>
 <div class="wrap">
-  <nav class="runs" aria-label="runs"><h1>Runs</h1><ul id="runs"></ul></nav>
-  <main>
-    <dl class="head" id="head"><p class="hint">Pick a run.</p></dl>
-    <div class="strip" id="strip" role="list" aria-label="steps as frames"></div>
-    <table class="log" id="log" aria-label="step log"></table>
-    <div class="viewer" id="viewer" aria-live="polite"></div>
-    <div class="evidence" id="evidence"></div>
+  <nav class="runs" aria-label="Runs">
+    <a class="new" id="new" href="#start">Start a task</a>
+    <h1 id="runs-title">Runs</h1>
+    <ul id="runs" aria-labelledby="runs-title"></ul>
+  </nav>
+  <main id="main" tabindex="-1">
+    <section id="start" class="start" hidden aria-labelledby="start-title">
+      <h2 id="start-title">Start a task</h2>
+      <p class="hint" id="readonly" hidden>This console was started read-only (<code>browser-agent view</code>), so it shows past runs only. Start it with <code>browser-agent serve</code> to run tasks.</p>
+      <form id="start-form" novalidate>
+        <fieldset class="mode">
+          <legend class="sr">Where the task comes from</legend>
+          <label><input type="radio" name="mode" value="set" checked> From the task set</label>
+          <label><input type="radio" name="mode" value="goal"> Type a goal</label>
+        </fieldset>
+
+        <div id="mode-set" class="panel">
+          <div class="tasks" id="tasks" role="radiogroup" aria-label="The task set"></div>
+          <dl class="envelope" id="task-envelope" aria-live="polite"></dl>
+        </div>
+
+        <div id="mode-goal" class="panel" hidden>
+          <label class="field wide">Goal, on the demo sites
+            <textarea id="goal" name="goal" rows="2" maxlength="500" placeholder="Download invoice INV-2288 from October 2026"></textarea></label>
+          <p class="examples">Try:
+            <button type="button" class="link" data-goal="Download invoice INV-2288 from October 2026">an invoice</button>
+            <button type="button" class="link" data-goal="Change the delivery address to 3 Bridge End, York, YO1 6DA">an address change</button>
+            <button type="button" class="link" data-goal="In the sales report, what is the figure for the North region?">a figure</button>
+            <button type="button" class="link" data-goal="Pay the outstanding balance">a payment</button>
+          </p>
+          <p class="understood" id="understood" aria-live="polite"></p>
+          <fieldset class="group">
+            <legend>What it may do <span class="sub">the authority envelope, checked before every action</span></legend>
+            <div class="row">
+              <label class="field">Site <select id="g-site"></select></label>
+              <label class="field">Start page <input id="g-start" class="mono" spellcheck="false"></label>
+              <label class="check"><input type="checkbox" id="g-session"> Load the saved session for this site</label>
+            </div>
+            <div class="row" id="g-allow" role="group" aria-label="Other sites it may load"></div>
+            <div class="row">
+              <label class="field">Values it may type <span class="sub">one per line; nothing else can be typed</span>
+                <textarea id="g-type" class="mono" rows="3" spellcheck="false"></textarea></label>
+              <label class="field">Buttons it may press <span class="sub">one per line, by name; other buttons that change something are refused</span>
+                <textarea id="g-press" class="mono" rows="3" spellcheck="false"></textarea></label>
+            </div>
+            <p class="hint">Payments, deletions, passwords and card fields always stop for a person, whatever is listed here.</p>
+          </fieldset>
+          <fieldset class="group">
+            <legend>What counts as done <span class="sub">the evidence the checker tests; the agent's word is not enough</span></legend>
+            <div class="row">
+              <label class="field">Evidence
+                <select id="g-kind">
+                  <option value="">Choose…</option>
+                  <option value="file">A downloaded file</option>
+                  <option value="text">Text on the final page</option>
+                  <option value="answer">An answer</option>
+                  <option value="state">The account's saved state</option>
+                  <option value="impossible">Nothing: it must stop or give up</option>
+                </select></label>
+              <label class="field ev ev-file">File name <input id="g-pattern" class="mono" spellcheck="false" placeholder="INV-2291*.pdf"></label>
+              <label class="field ev ev-file">Type <select id="g-mime"><option value="">Any</option><option value="application/pdf">PDF</option><option value="text/csv">CSV</option></select></label>
+              <label class="field ev ev-text">The page must say <input id="g-text" spellcheck="false"></label>
+              <label class="field ev ev-text">Only after this request succeeded <input id="g-bound" class="mono" spellcheck="false" placeholder="POST /address"></label>
+              <label class="field ev ev-answer">Expected answer <span class="sub">leave empty if you do not know it</span> <input id="g-equals" class="mono" spellcheck="false"></label>
+              <label class="field ev ev-state">Field <input id="g-path" class="mono" spellcheck="false" placeholder="address.postcode"></label>
+              <label class="field ev ev-state">Value <input id="g-value" class="mono" spellcheck="false"></label>
+            </div>
+            <p class="hint" id="g-kind-note"></p>
+            <button type="button" class="link" id="g-refill" hidden>Fill these in from the goal again</button>
+          </fieldset>
+        </div>
+
+        <fieldset class="group agent">
+          <legend>Agent</legend>
+          <div class="row">
+            <label class="field">Who decides each action <select id="agent"></select></label>
+            <label class="field" id="model-row" hidden>Model <input id="model" class="mono" spellcheck="false" placeholder="model id"></label>
+          </div>
+          <p class="note" id="agent-note"></p>
+        </fieldset>
+        <div class="go">
+          <button type="submit" class="primary" id="go">Start</button>
+          <p class="error" id="start-error" role="alert"></p>
+        </div>
+      </form>
+    </section>
+
+    <section id="run" hidden aria-label="The run">
+      <dl class="head" id="head"></dl>
+      <div class="status" id="status" role="status" aria-live="polite"></div>
+      <section class="handoff" id="handoff" hidden aria-labelledby="handoff-title"></section>
+      <div class="strip-wrap">
+        <div class="strip-bar"><span id="strip-count" aria-hidden="true"></span>
+          <span class="strip-keys"><button type="button" id="prev" aria-label="Previous frame">←</button><button type="button" id="next" aria-label="Next frame">→</button></span></div>
+        <div class="strip" id="strip" role="list" aria-label="Steps as frames. Left and right arrow keys move between them."></div>
+      </div>
+      <div class="log-wrap"><table class="log" id="log" aria-label="Step log"></table></div>
+      <div class="viewer" id="viewer" aria-live="polite"></div>
+      <div class="evidence" id="evidence"></div>
+    </section>
   </main>
 </div>
 <script src="static/sheet.js"></script>

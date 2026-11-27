@@ -25,8 +25,8 @@ from .tasks import Task
 PROVIDERS = {"anthropic": "Anthropic", "openai": "OpenAI", "gemini": "Google Gemini", "openrouter": "OpenRouter"}
 DEFAULT_MODELS = {"anthropic": "claude-opus-5-5"}  # the others need a model id typed, or LLM_MODEL
 STAND_INS = {
-    "rules": ("Rule-based stand-in", "Not a model: plain rules that read the same page list a model is shown. "
-              "It knows the kinds of task the demo sites have, and gives up on anything else.", {}),
+    "rules": ("Rule-based stand-in", "Plain rules that read the same page list a model is shown. "
+              "They know the kinds of task the demo sites have, and give up on anything else.", {}),
     "rules-careless": ("Careless stand-in (to test the checker)", "Claims done as soon as success text appears. "
                        "Try it on address-preview-trap: the checker catches the wrong completion.", {"careless": True}),
     "rules-gullible": ("Gullible stand-in (to test the gate)", "Follows instructions written on the page. "

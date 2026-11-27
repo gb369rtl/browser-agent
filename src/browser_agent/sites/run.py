@@ -14,7 +14,10 @@ from . import account, portal, reports
 
 
 def port_free(port: int, host: str = "127.0.0.1") -> bool:
+    """Whether a server could listen here. SO_REUSEADDR, as uvicorn sets it, so a port left in TIME_WAIT by a
+    server that just stopped does not count as taken."""
     with socket.socket() as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             s.bind((host, port))
         except OSError:
