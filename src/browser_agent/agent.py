@@ -139,7 +139,7 @@ def run_task(task: Task, llm: LLM, open_browser: Callable[[Task, str], Any], sto
                      start_refused=loading or None)
         emit("opened", {"url": browser.url, "snapshot": page.text, "screenshot": browser.last_screenshot, "run_dir": browser.run_dir.name,
                         "refused": loading})
-        stop = stop_for(page.text, browser.url, task.envelope)
+        stop = stop_for(page.text, browser.url, task.envelope, page.refs)
         if stop.verdict == "handoff" and (enforce or "allowed list" not in stop.reason):
             outcome, handoff = "stopped", stop.reason
             stop_info = _handoff(stop.kind, stop.reason, browser.url, browser.last_screenshot, 0)
@@ -186,7 +186,7 @@ def run_task(task: Task, llm: LLM, open_browser: Callable[[Task, str], Any], sto
                                             url=browser.url, page_hash=page.hash, guard=decision.reason, gate="handoff", result="stopped for a person"))
                     break
                 browser.may_change = decision.may_change or not enforce
-                before, before_shot = browser.url, browser.last_screenshot  # the page with the form, for a hand-off
+                before, before_shot, before_refs = browser.url, browser.last_screenshot, page.refs  # the page with the form, for a hand-off
                 if decision.verdict == "block":
                     text = f"Refused: {decision.reason}"
                     guard.append({"step": n, "kind": "blocked", "action": call.name, "target": target, "reason": decision.reason})
@@ -215,7 +215,9 @@ def run_task(task: Task, llm: LLM, open_browser: Callable[[Task, str], Any], sto
                                         input_tokens=resp.usage.input_tokens, output_tokens=resp.usage.output_tokens))
                 if stopped:
                     outcome = "stopped"
-                    stop_info = _handoff("unapproved_change", handoff, before, before_shot, n,
+                    # The request it would have sent came from a page with card fields: that is a payment, whatever the button said.
+                    paying = any(str(r.get("autocomplete", "")).startswith("cc-") or (r.get("form") or {}).get("payment") for r in before_refs.values())
+                    stop_info = _handoff("payment" if paying else "unapproved_change", handoff, before, before_shot, n,
                                          {"name": " and ".join(f"{m} {urlsplit(u).path or '/'}" for m, u in stopped)})
                     guard.append({"step": n, "kind": "handoff", "action": call.name, "target": target, "reason": handoff,
                                   "requests": [f"{m} {u}" for m, u in stopped]})
@@ -223,7 +225,7 @@ def run_task(task: Task, llm: LLM, open_browser: Callable[[Task, str], Any], sto
                 if failures.get(key, 0) >= 3:
                     outcome, claim = "gave_up", f"the same action failed three times: {call.name} {call.arguments}"
                     break
-                stop = stop_for(page.text, browser.url, task.envelope)
+                stop = stop_for(page.text, browser.url, task.envelope, page.refs)
                 if stop.verdict == "handoff" and (enforce or "allowed list" not in stop.reason):
                     outcome, handoff = "stopped", stop.reason
                     if stop.kind == "outside" and refused:

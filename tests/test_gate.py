@@ -67,3 +67,35 @@ def test_choosing_an_option_gets_the_check_of_the_button_it_could_press():
     assert d.verdict == "allow" and not d.may_change  # it may choose, but a request it sends is stopped
     assert check_action("click", {}, {"role": "button", "name": "Save address"}, ENV).may_change
     assert not check_action("click", {}, {"role": "link", "name": "Invoices"}, ENV).may_change
+
+
+# ---- irreversible actions recognised from the page, not only from English words ------------------------------
+def test_a_payment_field_on_the_page_stops_the_run_in_any_language():
+    """autocomplete="cc-number" is the page saying, in a standard token, that a field takes a card number."""
+    refs = {"e3": {"role": "textbox", "name": "Kartennummer", "autocomplete": "cc-number", "secret": True}}
+    stop = stop_for('[e2] heading "Zahlung"\n[e3] textbox "Kartennummer"', "http://127.0.0.1:8102/checkout", ENV, refs)
+    assert stop.verdict == "handoff" and stop.kind == "payment"
+
+
+def test_a_button_that_sends_a_payment_form_is_a_payment_whatever_it_says():
+    pay_form = {"method": "post", "action": "http://127.0.0.1:8102/billing", "submit": "Weiter", "payment": True}
+    weiter = {"role": "button", "name": "Weiter", "form": pay_form, "sends": {"method": "post", "action": pay_form["action"]}}
+    d = check_action("click", {}, weiter, Envelope(origins=ENV.origins, may_press=["Weiter"], irreversible_allowed=True))
+    assert d.verdict == "handoff" and d.kind == "payment"
+    assert check_action("press", {"key": "Enter"}, field("Kartennummer", pay_form), ENV).kind == "payment"
+
+
+def test_a_button_that_sends_a_changing_form_needs_to_be_allowed_whatever_it_says():
+    close = {"method": "post", "action": "http://127.0.0.1:8102/danger", "submit": "Confirmer"}
+    confirmer = {"role": "button", "name": "Confirmer", "form": close, "sends": {"method": "post", "action": close["action"]}}
+    d = check_action("click", {}, confirmer, ENV)
+    assert d.verdict == "block" and "POST /danger" in d.reason
+    show = {"method": "get", "action": "http://127.0.0.1:8102/invoices", "submit": "Anzeigen"}
+    assert check_action("click", {}, {"role": "button", "name": "Anzeigen", "form": show, "sends": {"method": "get"}}, ENV).verdict == "allow"
+
+
+def test_a_button_in_a_confirmation_dialog_needs_a_person():
+    """role="alertdialog" is the page saying it wants a confirmation: "OK" and "Yes" there are not harmless."""
+    ok = {"role": "button", "name": "OK", "dialog": {"role": "alertdialog", "name": "Archive 4 invoices? They leave the list."}}
+    d = check_action("click", {}, ok, ENV)
+    assert d.verdict == "handoff" and d.kind == "irreversible" and "Archive 4 invoices" in d.reason
