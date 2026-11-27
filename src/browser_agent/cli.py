@@ -5,6 +5,7 @@
     browser-agent run TASK_ID [--llm p:m]        run one task from the own set against the demo sites
     browser-agent measure [--llm p:m] [--repeats 3] [--out results/]
     browser-agent view [--port 8050]             the console read-only: past runs in data/runs.db, nothing started
+    browser-agent session NAME URL               sign in to a site in a window and save the session, encrypted
 
 Without --llm the agent is the rule-based stand-in (no key). With --llm, for example
 anthropic:claude-opus-5-5, the model's key comes from the environment.
@@ -64,10 +65,18 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--host", default="127.0.0.1")
     v.add_argument("--port", type=int, default=8050)
     v.add_argument("--data", type=Path, default=DATA)
+    ss = sub.add_parser("session", help="sign in to a site in a browser window and save that session, encrypted (needs BROWSER_AGENT_SESSION_KEY)")
+    ss.add_argument("name", nargs="?", help="the session's name, as a task names it (session: NAME)")
+    ss.add_argument("url", nargs="?", help="the site's sign-in page")
+    ss.add_argument("--list", action="store_true", help="list the saved sessions")
+    ss.add_argument("--data", type=Path, default=DATA)
+    ss.add_argument("--channel", default="auto", help="'auto' (Chrome if installed, else Playwright's Chromium), 'chromium' or 'chrome'")
     args = p.parse_args(argv)
 
     if args.command == "serve":
         return serve(args)
+    if args.command == "session":
+        return save_session(args)
 
     if args.command == "sites":
         from .sites.run import demo_sites
@@ -113,6 +122,48 @@ def main(argv: list[str] | None = None) -> int:
 
         print(f"read-only console on http://{_shown(args.host)}:{args.port}/")
         uvicorn.run(app(args.data / "runs.db", args.data / "runs"), host=args.host, port=args.port, log_level="warning")
+    return 0
+
+
+def save_session(args: argparse.Namespace) -> int:
+    """A person signs in once, in a window; the session is saved encrypted for tasks that name it. The agent never sees it."""
+    from .browser import can_show_window, default_channel
+    from .sessions import KEY_VAR, Sessions
+
+    sessions = Sessions(args.data / "sessions")
+    if args.list:
+        print("\n".join(sessions.names()) or "no saved sessions")
+        return 0
+    if not args.name or not args.url:
+        print("browser-agent session: give the session's name and the site's sign-in page, for example "
+              "`browser-agent session portal https://portal.example/login`.", file=sys.stderr)
+        return 2
+    if not Sessions.key_set():
+        print(f"browser-agent session: set {KEY_VAR} first. Sessions are encrypted at rest, and none is saved without a key. "
+              "For example: export {KEY_VAR}=$(python -c 'import secrets; print(secrets.token_urlsafe(32))')".replace("{KEY_VAR}", KEY_VAR),
+              file=sys.stderr)
+        return 2
+    try:
+        sessions.path(args.name)
+    except ValueError as exc:
+        print(f"browser-agent session: {exc}", file=sys.stderr)
+        return 2
+    if not can_show_window():
+        print("browser-agent session: this machine has no screen to open a browser window on. Run this command on a computer "
+              f"with one, then copy {args.name}.session into {args.data / 'sessions'} here (with the same {KEY_VAR}).", file=sys.stderr)
+        return 2
+    from playwright.sync_api import sync_playwright
+
+    channel = default_channel() if args.channel == "auto" else (None if args.channel == "chromium" else args.channel)
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel=channel, headless=False)
+        context = browser.new_context(no_viewport=True)
+        context.new_page().goto(args.url)
+        input(f"Sign in to {args.url} in the window that opened, then come back here and press Enter to save the session. ")
+        state = context.storage_state()
+        browser.close()
+    path = sessions.save(args.name, state)
+    print(f"saved {path} ({len(state.get('cookies', []))} cookies), encrypted with {KEY_VAR}")
     return 0
 
 

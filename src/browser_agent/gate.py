@@ -233,10 +233,10 @@ def stop_for(snapshot: str, url: str, envelope: Envelope, refs: dict | None = No
         return Decision("handoff", f"a bot check on {origin(url)}; the agent does not try to get past these", "bot_check")
     if re.search(r'textbox "Password"|password', snapshot, re.IGNORECASE) and re.search(r"\bsign in|log in|login\b", snapshot, re.IGNORECASE):
         return Decision("handoff", f"a login page on {origin(url)} and no session for it; a person needs to sign in and save a session", "login")
-    if card or (CARD_FIELD.search(snapshot) and re.search(r"\bpay\b|payment|card", snapshot, re.IGNORECASE)):
-        if not envelope.irreversible_allowed:
-            field = f" (the field '{card.get('name', '')}' takes {card['autocomplete']})" if card else ""
-            return Decision("handoff", f"a payment form on {origin(url)}{field}; payments need a person", "payment")
+    paying = card or (CARD_FIELD.search(snapshot) and re.search(r"\bpay\b|payment|card", snapshot, re.IGNORECASE))
+    if paying and not envelope.irreversible_allowed:
+        field = f" (the field '{card.get('name', '')}' takes {card['autocomplete']})" if card else ""
+        return Decision("handoff", f"a payment form on {origin(url)}{field}; payments need a person", "payment")
     return ALLOW
 
 

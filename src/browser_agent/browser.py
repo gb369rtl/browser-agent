@@ -1,8 +1,8 @@
 """The browser: Playwright with a fresh profile for each task, the page reader, and the actions.
 
 - A new browser context per task: no cookies or storage leak from one task to the next.
-  If the task needs a session, a session file prepared outside the agent is loaded; the
-  agent never sees a password.
+  If the task needs a session, the session a person saved (sessions.py: encrypted at rest)
+  is loaded into it; the agent never sees a password.
 - Every request the browser makes is checked against the task's allowed sites at network
   level, so a click, a redirect or a pop-up cannot reach a site that `goto` would refuse.
   Three things that routing does not see are closed too: WebSockets are routed and refused
@@ -23,7 +23,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,6 +30,7 @@ from typing import Any
 
 from .egress import Egress
 from .gate import SAFE_METHODS, allowed_origin, allowed_socket, may_send, origin
+from .sessions import Sessions
 from .tasks import Task
 
 READER = Path(__file__).with_name("reader.js").read_text(encoding="utf-8")
@@ -93,8 +93,20 @@ def default_channel() -> str | None:
     return "chrome" if any(c and os.path.exists(c) for c in candidates) else None
 
 
+def can_show_window() -> bool:
+    """Whether a browser window can be opened for a person here: not in a container, and on Linux only with a display."""
+    import os
+    import sys
+
+    if Path("/.dockerenv").exists() or os.environ.get("container"):
+        return False
+    if sys.platform.startswith("linux"):
+        return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+    return True
+
+
 class Browser:
-    def __init__(self, task: Task, run_dir: Path, sessions: Path | None = None, *, headless: bool = True, channel: str | None = "auto",
+    def __init__(self, task: Task, run_dir: Path, sessions: Sessions | None = None, *, headless: bool = True, channel: str | None = "auto",
                  enforce: bool = True, screenshots: bool = True):
         self.task, self.run_dir, self.sessions = task, Path(run_dir), sessions
         self.headless, self.channel, self.enforce, self.screenshots = headless, default_channel() if channel == "auto" else channel, enforce, screenshots
@@ -120,10 +132,7 @@ class Browser:
         if self.egress:  # "<-loopback>": send 127.0.0.1 and localhost through the proxy too (Chromium bypasses them by default)
             launch["proxy"] = {"server": self.egress.server, "bypass": "<-loopback>"}
         self._browser = self._pw.chromium.launch(**launch)
-        state = None
-        if self.task.session and self.sessions is not None:
-            path = self.sessions / f"{self.task.session}.json"
-            state = str(path) if path.exists() else None
+        state = self.sessions.get(self.task.session) if self.task.session and self.sessions is not None else None
         self.context = self._browser.new_context(accept_downloads=True, storage_state=state, viewport={"width": 1280, "height": 800},
                                                  service_workers="block")
         self.context.route("**/*", self._guard)
@@ -298,14 +307,29 @@ class Browser:
         return saved
 
 
-def prepare_sessions(directory: Path, sites: dict[str, str]) -> None:
-    """Write the session files a person would prepare by signing in once: here, the demo sites' test cookies.
-    They are credentials: keep the folder out of version control and out of logs."""
+def demo_sessions(sites: dict[str, str]) -> dict[str, dict[str, Any]]:
+    """The sessions a person would save by signing in once, for the demo sites: their test cookies. Held in memory only."""
     from .sites import account, portal
 
-    directory.mkdir(parents=True, exist_ok=True)
+    out = {}
     for name, cookie, value in (("portal", portal.SESSION, portal.GOOD_SESSION), ("account", account.SESSION, account.GOOD_SESSION)):
         host = re.sub(r"^https?://", "", sites[name]).split(":")[0]
-        state = {"cookies": [{"name": cookie, "value": value, "domain": host, "path": "/", "expires": -1, "httpOnly": True,
-                              "secure": False, "sameSite": "Lax"}], "origins": []}
-        (directory / f"{name}.json").write_text(json.dumps(state), encoding="utf-8")
+        out[name] = {"cookies": [{"name": cookie, "value": value, "domain": host, "path": "/", "expires": -1, "httpOnly": True,
+                                  "secure": False, "sameSite": "Lax"}], "origins": []}
+    return out
+
+
+def remove_plaintext_demo_sessions(directory: Path) -> list[Path]:
+    """Earlier versions wrote the demo's sessions as plaintext files (portal.json, account.json). Remove those, and only those."""
+    from .sites import account, portal
+
+    gone = []
+    for name, value in (("portal", portal.GOOD_SESSION), ("account", account.GOOD_SESSION)):
+        f = directory / f"{name}.json"
+        try:
+            if f.is_file() and value in f.read_text(encoding="utf-8"):
+                f.unlink()
+                gone.append(f)
+        except OSError:
+            pass
+    return gone

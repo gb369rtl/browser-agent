@@ -71,7 +71,8 @@ Everything is optional. With no key the agent is the rule-based stand-in, and th
 | `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) | Offers Google Gemini, the same way |
 | `OPENROUTER_API_KEY` | Offers OpenRouter (`openrouter:<vendor>/<model id>`) |
 | `LLM_MODEL` | The default agent as `provider:model`, used when its key is set |
-| `BROWSER_AGENT_DATA` | Where runs, screenshots, downloads and the demo sessions are kept (default `./data`; `/data` in the image) |
+| `BROWSER_AGENT_DATA` | Where runs, screenshots, downloads and saved sessions are kept (default `./data`; `/data` in the image) |
+| `BROWSER_AGENT_SESSION_KEY` | The key saved sessions are encrypted with. A session is never saved without it; the demo's sessions are test cookies kept in memory and need none. See [Saved sessions](#saved-sessions) |
 
 Which model does what:
 
@@ -94,6 +95,18 @@ There is no judge model, so the Haiku 5.5 tier other projects use for narrow che
 | `--show` | off | Show the browser window (not in a container) |
 
 The console's API: `GET /healthz` (JSON: status, version, default agent, demo sites, browser, queue), `GET /api/config`, `GET /api/tasks`, `POST /api/goal`, `POST /api/runs`, `POST /api/runs/{id}/cancel`, `GET /api/runs`, `GET /api/runs/{id}`, and `GET /api/runs/{id}/events`, a server-sent event stream of the run as it happens.
+
+### Saved sessions
+
+A saved session is a credential: whoever has the file is signed in. So sessions are only ever written encrypted (AES-256-GCM, the key derived with scrypt from `BROWSER_AGENT_SESSION_KEY` and a salt per file, the session's name bound in), and saving one without the key is refused with a sentence saying so. A file that does not open with the key is refused too, never read as plaintext. To make one, a person signs in once in a window (this needs a screen, so not inside the container):
+
+```sh
+export BROWSER_AGENT_SESSION_KEY=$(python -c 'import secrets; print(secrets.token_urlsafe(32))')   # keep it: it opens the sessions
+uv run browser-agent session portal https://portal.example/login    # sign in in the window, press Enter: data/sessions/portal.session
+uv run browser-agent session --list
+```
+
+A task loads it with `session: portal`. The console can also save the sign-in a person makes when they take over a stopped run (see [The console](#the-console)). The demo sites' sessions are made when the sites start and are held in memory, so nothing in `data/` holds them; the plaintext demo files earlier versions wrote are deleted on start.
 
 ### On a remote server
 
@@ -134,7 +147,7 @@ Each task names:
    - **Retryable:** the request never reached the service. Retry, then fall back.
    - **Permanent:** the service said no. Fall back at once.
    - **Ambiguous:** a 5xx or a timeout, so the change may have happened. Read the state first. If the change is there, the task is done and the browser is never opened. If the state cannot be read, stop for a person rather than risk a second change.
-2. **Open.** A new browser context, with the task's session file if it has one. The session files are prepared outside the agent, like a person signing in once, and are kept out of version control.
+2. **Open.** A new browser context, with the task's saved session if it has one. A session is saved by a person signing in once, and is encrypted at rest ([Saved sessions](#saved-sessions)).
 3. **Read.** A script in the page walks what is rendered and lists roles, names, values and states, each with a fresh reference:
    ```
    [e6] combobox "Month" value "November 2026"

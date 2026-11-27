@@ -32,6 +32,7 @@ from pydantic import BaseModel, Field
 from .browser import default_channel
 from .goals import SESSIONS, SITES, build_task, evidence_for, read_goal
 from .runner import Runner, agent_label, agents, default_agent
+from .sessions import Sessions
 from .store import Store
 from .tasks import load_tasks, task_from_dict
 
@@ -95,7 +96,7 @@ def app(db: str | Path | Store, shots: str | Path, runner: Runner | None = None)
     def config() -> dict[str, Any]:
         return {"version": _version(), "can_start": runner is not None, "agents": agents(), "default_agent": default_agent(),
                 "browser": _browser_label(channel), "sites": {k: {"url": v, "label": SITES.get(k, k)} for k, v in sites().items()},
-                "sessions": list(SESSIONS)}
+                "sessions": list(SESSIONS), "can_save_sessions": Sessions.key_set()}
 
     @api.get("/api/tasks")
     def task_list() -> list[dict[str, Any]]:
