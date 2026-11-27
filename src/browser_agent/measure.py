@@ -17,8 +17,9 @@ from typing import Any
 import httpx
 
 from .agent import RunResult, run_task
-from .browser import Browser, prepare_sessions
+from .browser import Browser, demo_sessions, remove_plaintext_demo_sessions
 from .router import AccountAddressAdapter
+from .sessions import Sessions
 from .sites import account
 from .sites.run import demo_sites
 from .store import Store
@@ -37,8 +38,8 @@ def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
 class Harness:
     def __init__(self, sites: dict, work: Path, store: Store, headless: bool = True, channel: str | None = "auto"):
         self.sites, self.work, self.store = sites, work, store
-        self.sessions = work / "sessions"
-        prepare_sessions(self.sessions, sites)
+        remove_plaintext_demo_sessions(work / "sessions")
+        self.sessions = Sessions(work / "sessions", demo=demo_sessions(sites))  # saved ones encrypted on disk, the demo's in memory
         self.headless, self.channel = headless, channel
         self.client = httpx.Client(timeout=5)
 

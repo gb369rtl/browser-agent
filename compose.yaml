@@ -18,8 +18,9 @@ services:
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       LLM_MODEL: ${LLM_MODEL:-}
+      BROWSER_AGENT_SESSION_KEY: ${BROWSER_AGENT_SESSION_KEY:-}   # encrypts saved sessions; none is saved without it
     volumes:
-      - data:/data      # runs, screenshots, downloads and the demo sessions
+      - data:/data      # runs, screenshots, downloads and saved (encrypted) sessions
     restart: unless-stopped
 
 volumes:
