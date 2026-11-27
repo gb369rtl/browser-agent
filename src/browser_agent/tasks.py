@@ -33,6 +33,7 @@ class Envelope:
     may_type: list[str] = field(default_factory=list)  # the only values the agent may type ("*" for any)
     may_press: list[str] = field(default_factory=list)  # state-changing buttons it may press, by accessible name
     irreversible_allowed: bool = False  # payments, deletions: still need a person's yes when allowed
+    may_send: list[str] = field(default_factory=list)  # "METHOD /path" requests that may go without a press (a site that reads with POST)
 
 
 @dataclass

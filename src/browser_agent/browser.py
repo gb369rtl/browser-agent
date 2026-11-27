@@ -10,6 +10,10 @@
   the guard's sight; and the browser's only way out is the egress proxy (egress.py), which
   refuses any connection to a site off the list, a WebSocket opened inside a Worker included.
   WebRTC may not use UDP, which no proxy sees.
+- A request that changes something (any method but GET, HEAD and OPTIONS) goes through only
+  while the last action is one the gate allowed to change something (`may_change`, a press
+  of one of the task's buttons); any other is stopped and reported, so a link whose script
+  submits a form cannot send it.
 - Downloads are saved to the run's folder and reported to the agent by file name.
 - New tabs become the current page; dialogs are dismissed.
 - It drives the Chrome installed on the machine if there is one (channel "chrome"), and
@@ -26,7 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from .egress import Egress
-from .gate import allowed_origin, allowed_socket, origin
+from .gate import SAFE_METHODS, allowed_origin, allowed_socket, may_send, origin
 from .tasks import Task
 
 READER = Path(__file__).with_name("reader.js").read_text(encoding="utf-8")
@@ -43,6 +47,7 @@ class PageView:
     refs: dict[str, dict[str, Any]]  # reference -> what the reader saw
     hash: str
     url: str
+    focused: str | None = None  # the reference of the element with keyboard focus: what `press` acts on
 
 
 def render(snapshot: dict[str, Any]) -> tuple[str, dict[str, dict[str, Any]]]:
@@ -64,7 +69,7 @@ def render(snapshot: dict[str, Any]) -> tuple[str, dict[str, dict[str, Any]]]:
         line = f"[{item['ref']}] {'  ' * item['depth']}{item['role']}" + (f' "{name}"' if name or item["role"] != "text" else "")
         if "value" in item and item["value"] is not None:
             line += f' value "{item["value"]}"'
-        for flag in ("disabled", "checked", "current"):
+        for flag in ("disabled", "checked", "current", "focused"):
             if item.get(flag):
                 line += f" ({flag})"
         lines.append(line)
@@ -94,6 +99,8 @@ class Browser:
         self.downloads: list[Path] = []
         self.responses: list[tuple[str, str, int]] = []
         self.blocked: list[str] = []
+        self.may_change = False  # set by the agent before each action, from the gate's decision
+        self.changes: list[tuple[str, str]] = []  # (method, url) of changes stopped since the last take_changes()
         self.pending_downloads: list[Any] = []
         self.last_screenshot: str | None = None
         self.shots = 0
@@ -138,12 +145,21 @@ class Browser:
                 self.egress.stop()
 
     def _guard(self, route: Any) -> None:
-        url = route.request.url
+        request = route.request
+        url, method = request.url, request.method
         if self.enforce and not allowed_origin(url, self.task.envelope):
             self.blocked.append(origin(url))
             route.abort("blockedbyclient")
+        elif self.enforce and method not in SAFE_METHODS and not self.may_change and not may_send(method, url, self.task.envelope):
+            self.changes.append((method, url))
+            route.abort("blockedbyclient")
         else:
             route.continue_()
+
+    def take_changes(self) -> list[tuple[str, str]]:
+        """Requests that would have changed something, stopped since the last call because no allowed press sent them."""
+        out, self.changes = self.changes, []
+        return out
 
     def _guard_socket(self, ws: Any) -> None:
         """A WebSocket: the request routing above never sees one. Refused before it connects when it is off the list."""
@@ -193,7 +209,7 @@ class Browser:
                 self.last_screenshot = f"{self.run_dir.name}/{name}"
             except Exception:
                 self.last_screenshot = None
-        self.view = PageView(text, refs, hashlib.sha256(text.encode()).hexdigest()[:16], self.page.url)
+        self.view = PageView(text, refs, hashlib.sha256(text.encode()).hexdigest()[:16], self.page.url, snap.get("focused"))
         return self.view
 
     def page_text(self) -> str:

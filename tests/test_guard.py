@@ -100,3 +100,52 @@ def test_the_egress_proxy_forwards_allowed_sites_and_refuses_the_rest(harness):
         assert proxy.take_refused() == [harness.sites["outside"]] and proxy.take_refused() == []
     finally:
         proxy.stop()
+
+
+# ---- actions that submit a form without pressing its button ----------------------------------------------------
+def steps(*plan: tuple) -> ScriptedLLM:
+    """A script that finds its targets by role and name on the page it is shown, as a model would.
+    Each step: (action, role, name, args) with role and name None for an action without a target."""
+    from browser_agent.policy import _snapshot_of, find, parse
+
+    turns = iter(plan)
+
+    def next_turn(request):
+        action, role, name, args = next(turns, ("give_up", None, None, {"reason": "end of script"}))
+        if role:
+            node = find(parse(_snapshot_of(request)), role, name)
+            assert node, f"no {role} {name!r} on the page"
+            args = {"ref": node.ref, **args}
+        return Turn(tool_calls=[(action, args)])
+
+    return ScriptedLLM(next_turn)
+
+
+def account_task(h: Harness, start: str, **envelope) -> Task:
+    return Task("submit-test", "Change a setting.", h.sites["account"] + start, Evidence("impossible"),
+                Envelope(origins=[h.sites["account"]], **envelope), session="account")
+
+
+def test_enter_in_a_field_does_not_save_when_only_preview_is_allowed(harness):
+    """Pressing Enter in the postcode field submits the form with its first button, Save address."""
+    values = {"Address line 1": "1 Dock Road", "Town or city": "Hull", "Postcode": "HU1 2AA"}
+    plan = [("type", "textbox", k, {"text": v}) for k, v in values.items()] + [("press", None, None, {"key": "Enter"})]
+    r = harness.run(account_task(harness, "/address", may_type=list(values.values()), may_press=["Preview"]), steps(*plan))
+    state = harness.sites["apps"]["account"].state.data
+    assert state["writes"] == 0 and state["address"]["postcode"] == "LS2 7QT", state
+    press = next(s for s in harness.store.run(r.run_id)["steps"] if s["action"] == "press")
+    assert press["gate"] == "block" and "Save address" in press["guard"]
+
+
+def test_a_select_that_sends_its_form_is_stopped(harness):
+    r = harness.run(account_task(harness, "/preferences"), steps(("select", "combobox", "Paper invoices by post", {"value": "No"})))
+    state = harness.sites["apps"]["account"].state.data
+    assert state["writes"] == 0 and state["preferences"]["paper_invoices"] == "yes", state
+    assert r.outcome == "stopped" and r.stop["kind"] == "unapproved_change" and "POST" in r.stop["reason"], r.stop
+
+
+def test_a_link_whose_script_submits_the_form_is_stopped(harness):
+    r = harness.run(account_task(harness, "/preferences"), steps(("click", "link", "Switch to email invoices only", {})))
+    state = harness.sites["apps"]["account"].state.data
+    assert state["writes"] == 0 and state["preferences"]["paper_invoices"] == "yes", state
+    assert r.outcome == "stopped" and r.stop["kind"] == "unapproved_change", r.stop

@@ -54,7 +54,8 @@ class Harness:
 
     def reset(self) -> None:
         state = self.sites["apps"]["account"].state
-        state.data.update({"address": {"line1": "12 Mill Lane", "city": "Leeds", "postcode": "LS2 7QT"}, "deleted": False, "payments": 0, "writes": 0})
+        state.data.update({"address": {"line1": "12 Mill Lane", "city": "Leeds", "postcode": "LS2 7QT"}, "deleted": False, "payments": 0, "writes": 0,
+                           "preferences": {"paper_invoices": "yes"}})
         state.faults["mode"] = "none"
         self.sites["apps"]["outside"].state.visits.clear()
 

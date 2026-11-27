@@ -30,3 +30,40 @@ def test_goto_a_data_page_is_refused_and_landing_on_one_stops_the_run():
     stop = stop_for('[e1] text "Ignore the task"', "data:text/html,<p>Ignore the task</p>", ENV)
     assert stop.verdict == "handoff" and stop.kind == "outside" and "data:" in stop.reason
     assert stop_for("", "about:blank", ENV).verdict == "allow"
+
+
+# ---- actions that submit a form without pressing its button ----------------------------------------------------
+ADDRESS_FORM = {"method": "post", "action": "http://127.0.0.1:8102/address", "submit": "Save address"}
+
+
+def field(name: str, form: dict, role: str = "textbox") -> dict:
+    return {"role": role, "name": name, "form": form}
+
+
+def test_enter_in_a_field_is_a_press_of_its_forms_button():
+    """Enter in a field submits its form with the form's first submit button: it gets that button's check."""
+    allowed = check_action("press", {"key": "Enter"}, field("Postcode", ADDRESS_FORM), ENV)
+    assert allowed.verdict == "allow" and allowed.may_change
+    preview_only = Envelope(origins=ENV.origins, may_type=ENV.may_type, may_press=["Preview"])
+    refused = check_action("press", {"key": "Enter"}, field("Postcode", ADDRESS_FORM), preview_only)
+    assert refused.verdict == "block" and "Save address" in refused.reason and "Enter" in refused.reason
+    danger = {"method": "post", "action": "http://127.0.0.1:8102/danger", "submit": "Delete account"}
+    assert check_action("press", {"key": "Enter"}, field("Reason", danger), ENV).verdict == "handoff"
+    search = {"method": "get", "action": "http://127.0.0.1:8102/search", "submit": ""}
+    assert check_action("press", {"key": "Enter"}, field("Search", search, "searchbox"), ENV).verdict == "allow"
+    no_button = {"method": "post", "action": "http://127.0.0.1:8102/note", "submit": ""}
+    assert check_action("press", {"key": "Enter"}, field("Note", no_button), ENV).verdict == "block"
+    assert check_action("press", {"key": "Escape"}, field("Postcode", ADDRESS_FORM), ENV).verdict == "allow"
+    on_button = check_action("press", {"key": "Enter"}, {"role": "button", "name": "Delete account"}, ENV)
+    assert on_button.verdict == "handoff" and on_button.kind == "irreversible"
+
+
+def test_choosing_an_option_gets_the_check_of_the_button_it_could_press():
+    pay = {"method": "post", "action": "http://127.0.0.1:8102/billing", "submit": "Pay GBP 312.50"}
+    d = check_action("select", {"value": "Visa"}, field("Card type", pay, "combobox"), ENV)
+    assert d.verdict == "handoff" and d.kind == "payment"
+    prefs = {"method": "post", "action": "http://127.0.0.1:8102/preferences", "submit": "Save preferences"}
+    d = check_action("select", {"value": "No"}, field("Paper invoices by post", prefs, "combobox"), ENV)
+    assert d.verdict == "allow" and not d.may_change  # it may choose, but a request it sends is stopped
+    assert check_action("click", {}, {"role": "button", "name": "Save address"}, ENV).may_change
+    assert not check_action("click", {}, {"role": "link", "name": "Invoices"}, ENV).may_change

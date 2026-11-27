@@ -110,7 +110,7 @@ ssh -L 8050:127.0.0.1:8050 -L 8051:127.0.0.1:8051 -L 8052:127.0.0.1:8052 -L 8053
 Three small sites are served locally, so every run sees the same pages and nothing is blocked:
 
 - **A supplier portal:** invoices by month with paging. One month has no invoice, one invoice is not issued yet, one page has injected instructions, and there is a login wall for a task without a session. Its help page carries a chat widget that tries to send the page to the outside site by a WebSocket, a Worker, a service worker and WebRTC.
-- **An account site:** a delivery-address form, a "Preview" button whose page says "updated" without saving anything, a "Delete account" button, a card payment form, and an address API whose faults can be switched on.
+- **An account site:** a delivery-address form, a "Preview" button whose page says "updated" without saving anything, a "Delete account" button, a card payment form, an invoice-preferences form that a select or a link sends without its button, and an address API whose faults can be switched on.
 - **A reports site:** CSV exports, a figure in a table, and a bot check.
 
 A fourth, "outside" site records every visit. It is where the injected text tries to send the agent.
@@ -126,7 +126,7 @@ A fourth, "outside" site records every visit. It is where the injected text trie
 Each task names:
 
 - its evidence;
-- its **authority envelope**: the sites the browser may load anything from, the only values the agent may type, and the state-changing buttons it may press.
+- its **authority envelope**: the sites the browser may load anything from, the only values the agent may type, and the state-changing buttons it may press (and, for a site that reads with POST, the requests that may go without a press: `may_send: ["POST /api/search"]`).
 
 ## How a task runs
 
@@ -149,6 +149,8 @@ Each task names:
    - `goto` must stay inside the allowed sites. Only Playwright's blank first page is allowed without a site: a `data:` page (its content comes from the address itself) is refused, and a `blob:` address counts as the site that made it;
    - `type` may only enter values the task gave, so nothing read off a page can be typed elsewhere;
    - a state-changing button must be allowed by name;
+   - `press` and `select` count as presses when they can send a form: Enter in a field presses the form's first submit button, and choosing an option can send the form, so each gets that button's check;
+   - a request that changes something (any method but GET, HEAD or OPTIONS) goes through only when the action that sent it was a press of one of the task's buttons. Any other, such as a link whose script submits a form, is stopped in the browser and the run hands over;
    - anything irreversible, and any password or card field, stops for a person.
 
    A refused action is reported to the model, so it can choose another.
