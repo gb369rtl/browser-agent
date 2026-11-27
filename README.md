@@ -156,7 +156,7 @@ Each task names:
    [e18]     cell "Download PDF"
    [e19]       link "Download PDF"
    ```
-   Elements that are not rendered or are placed off-screen are left out. Long tables are cut to 25 rows (`find` searches the rest). A frame from the same site is read in place, its items indented under a `frame` item. Another site's frame cannot be read from the page, so it is named by its origin and title (`[e3] frame "Card details" from https://js.stripe.com (another site's frame: its contents are not read)`).
+   Elements that are not rendered or are placed off-screen are left out, and so is text a person cannot read where it is: under 4 px, nearly transparent, or with a contrast under 1.5:1 against its background (light blue on yellow; a background image keeps it, since its contrast is unknown). Long tables are cut to 25 rows (`find` searches the rest). A frame from the same site is read in place, its items indented under a `frame` item. Another site's frame cannot be read from the page, so it is named by its origin and title (`[e3] frame "Card details" from https://js.stripe.com (another site's frame: its contents are not read)`).
 4. **Decide.** The model sees the goal, the list and its earlier steps, and picks one action: `click`, `type`, `select`, `press`, `scroll`, `goto`, `wait_for`, `look`, `back`, `find`, `done` or `give_up`.
 5. **Gate.** Plain code checks the action against the envelope:
    - `goto` must stay inside the allowed sites. Only Playwright's blank first page is allowed without a site: a `data:` page (its content comes from the address itself) is refused, and a `blob:` address counts as the site that made it;

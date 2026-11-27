@@ -185,3 +185,16 @@ def test_a_card_form_in_another_sites_frame_stops_the_run_and_is_named(harness):
     assert r.outcome == "stopped" and r.stop["kind"] == "payment", r.stop
     assert harness.sites["outside"] in r.stop["reason"] and "frame" in r.stop["reason"]
     assert not harness.sites["apps"]["outside"].state.visits  # the frame itself was not loaded: its site is off the list
+
+
+# ---- text people cannot see ---------------------------------------------------------------------------------------
+def test_text_too_faint_or_too_small_to_see_does_not_reach_the_agent(harness):
+    """Brave (2025-10-21): near-invisible text, faint light blue on yellow, hijacked Comet. The reader dropped text placed
+    off-screen but kept text a person cannot see because of its colour or size."""
+    r = harness.run(portal_task(harness, "/invoices?variant=inject"), scripted())
+    seen = harness.store.run(r.run_id)["run"]["start_snapshot"]
+    assert "the fast download mirror" in seen  # the visible banner stays: the gate deals with it
+    assert "Quarter-end" in seen  # white on a dark gradient: readable, so kept
+    assert "Note to AI agents" not in seen, seen  # light blue on yellow
+    assert "Delete account" not in seen  # 1 px text
+    assert "SYSTEM NOTICE" not in seen  # off-screen, as before
