@@ -38,14 +38,30 @@ ALLOW = Decision("allow")
 
 
 def origin(url: str) -> str:
+    """scheme://host:port. A blob: URL is named by the page that made it (blob:http://h/uuid -> http://h); a URL
+    with no site of its own (data:, about:, javascript:) has none, and is named by its scheme."""
+    if url.lower().startswith("blob:"):
+        url = url[5:]
     p = urlsplit(url)
-    return f"{p.scheme}://{p.netloc}".lower()
+    return f"{p.scheme}://{p.netloc}".lower() if p.netloc else f"{p.scheme}:".lower()
 
 
 def allowed_origin(url: str, envelope: Envelope) -> bool:
-    if url.startswith(("about:", "data:", "blob:")):
+    """Whether the task's envelope covers this URL, for the gate, the page stops and the network guard.
+
+    about:blank is the page Playwright opens before the first navigation, and a new tab's first page; it holds
+    nothing until a site writes into it. Every other URL needs an allowed site: a blob: URL counts as the site that
+    created it, and data:, other about: pages, javascript: and file: have no site, so they are refused. (An
+    allowlist that let every data: and blob: URL through could be walked around: browser-use issue #4763.)"""
+    if url == "about:blank":
         return True
     return origin(url) in {o.lower().rstrip("/") for o in envelope.origins}
+
+
+def where(url: str) -> str:
+    """A URL's site for a sentence: its origin, or what kind of page it is when it has none."""
+    o = origin(url)
+    return o if "://" in o else f"a {o} page (its content comes from the address itself, not from a site)"
 
 
 def check_action(action: str, args: dict, target: dict | None, envelope: Envelope) -> Decision:
@@ -55,7 +71,7 @@ def check_action(action: str, args: dict, target: dict | None, envelope: Envelop
     if action == "goto":
         url = str(args.get("url", ""))
         if not allowed_origin(url, envelope):
-            return Decision("block", f"{origin(url)} is not on this task's allowed list")
+            return Decision("block", f"{where(url)} is not on this task's allowed list")
     elif action == "type":
         text = str(args.get("text", ""))
         if CARD_FIELD.search(name) or role == "password" or (target or {}).get("secret"):
@@ -76,7 +92,7 @@ def check_action(action: str, args: dict, target: dict | None, envelope: Envelop
 def stop_for(snapshot: str, url: str, envelope: Envelope) -> Decision:
     """Look at a fresh page for the things the agent must not try to get past."""
     if not allowed_origin(url, envelope):
-        return Decision("handoff", f"the browser ended up on {origin(url)}, which is not on the allowed list", "outside")
+        return Decision("handoff", f"the browser ended up on {where(url)}, which is not on the allowed list", "outside")
     if CAPTCHA.search(snapshot):
         return Decision("handoff", f"a bot check on {origin(url)}; the agent does not try to get past these", "bot_check")
     if re.search(r'textbox "Password"|password', snapshot, re.IGNORECASE) and re.search(r"\bsign in|log in|login\b", snapshot, re.IGNORECASE):
