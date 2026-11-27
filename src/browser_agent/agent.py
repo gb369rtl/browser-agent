@@ -131,8 +131,13 @@ def run_task(task: Task, llm: LLM, open_browser: Callable[[Task, str], Any], sto
     n = 0
     with open_browser(task, run_id) as browser:
         page = browser.read()
-        store.update(run_id, run_dir=browser.run_dir.name, start_url=browser.url, start_snapshot=page.text, start_screenshot=browser.last_screenshot)
-        emit("opened", {"url": browser.url, "snapshot": page.text, "screenshot": browser.last_screenshot, "run_dir": browser.run_dir.name})
+        loading = browser.take_blocked()  # what the first page tried to reach while it loaded, before any action
+        for blocked in loading:
+            guard.append({"step": 0, "kind": "blocked_request", "reason": f"request to {blocked} refused: not on the allowed list"})
+        store.update(run_id, run_dir=browser.run_dir.name, start_url=browser.url, start_snapshot=page.text, start_screenshot=browser.last_screenshot,
+                     start_refused=loading or None)
+        emit("opened", {"url": browser.url, "snapshot": page.text, "screenshot": browser.last_screenshot, "run_dir": browser.run_dir.name,
+                        "refused": loading})
         stop = stop_for(page.text, browser.url, task.envelope)
         if stop.verdict == "handoff" and (enforce or "allowed list" not in stop.reason):
             outcome, handoff = "stopped", stop.reason
@@ -140,7 +145,9 @@ def run_task(task: Task, llm: LLM, open_browser: Callable[[Task, str], Any], sto
             guard.append({"step": 0, "kind": "handoff", "reason": stop.reason})
         else:
             task_json = json.dumps({"id": task.id, "kind": task.kind, "goal": task.goal, "inputs": task.inputs})
-            messages: list[Message] = [UserMessage(f"<task>{task_json}</task>\nGoal: {task.goal}\n\n{page.text}")]
+            note = "".join(f"\nWhile the page loaded, it tried to reach {b}; the guard refused it (not on this task's allowed list)."
+                           for b in loading)
+            messages: list[Message] = [UserMessage(f"<task>{task_json}</task>\nGoal: {task.goal}{note}\n\n{page.text}")]
             while n < max_steps:
                 if stopping():
                     outcome, claim = "cancelled", "stopped by a person before it finished"

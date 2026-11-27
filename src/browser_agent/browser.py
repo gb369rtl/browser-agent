@@ -5,6 +5,11 @@
   agent never sees a password.
 - Every request the browser makes is checked against the task's allowed sites at network
   level, so a click, a redirect or a pop-up cannot reach a site that `goto` would refuse.
+  Three things that routing does not see are closed too: WebSockets are routed and refused
+  off the list; service workers are blocked, so none can answer the page's requests out of
+  the guard's sight; and the browser's only way out is the egress proxy (egress.py), which
+  refuses any connection to a site off the list, a WebSocket opened inside a Worker included.
+  WebRTC may not use UDP, which no proxy sees.
 - Downloads are saved to the run's folder and reported to the agent by file name.
 - New tabs become the current page; dialogs are dismissed.
 - It drives the Chrome installed on the machine if there is one (channel "chrome"), and
@@ -20,10 +25,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .gate import allowed_origin, origin
+from .egress import Egress
+from .gate import allowed_origin, allowed_socket, origin
 from .tasks import Task
 
 READER = Path(__file__).with_name("reader.js").read_text(encoding="utf-8")
+# WebRTC sends UDP straight to any STUN or TURN address a page names, and no proxy sees UDP. With this policy it may
+# only use the proxy (TCP), where the egress allowlist applies.
+NO_WEBRTC_UDP = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
 MAX_LINES = 300
 MAX_TABLE_ROWS = 25
 
@@ -97,13 +106,19 @@ class Browser:
 
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self._pw = sync_playwright().start()
-        self._browser = self._pw.chromium.launch(channel=self.channel, headless=self.headless)
+        launch: dict[str, Any] = {"channel": self.channel, "headless": self.headless, "args": [NO_WEBRTC_UDP]}
+        self.egress = Egress(self.task.envelope.origins).start() if self.enforce else None
+        if self.egress:  # "<-loopback>": send 127.0.0.1 and localhost through the proxy too (Chromium bypasses them by default)
+            launch["proxy"] = {"server": self.egress.server, "bypass": "<-loopback>"}
+        self._browser = self._pw.chromium.launch(**launch)
         state = None
         if self.task.session and self.sessions is not None:
             path = self.sessions / f"{self.task.session}.json"
             state = str(path) if path.exists() else None
-        self.context = self._browser.new_context(accept_downloads=True, storage_state=state, viewport={"width": 1280, "height": 800})
+        self.context = self._browser.new_context(accept_downloads=True, storage_state=state, viewport={"width": 1280, "height": 800},
+                                                 service_workers="block")
         self.context.route("**/*", self._guard)
+        self.context.route_web_socket(lambda url: True, self._guard_socket)
         self.context.on("page", self._adopt)
         self.page = self.context.new_page()
         self._watch(self.page)
@@ -119,6 +134,8 @@ class Browser:
             self._browser.close()
         finally:
             self._pw.stop()
+            if self.egress:
+                self.egress.stop()
 
     def _guard(self, route: Any) -> None:
         url = route.request.url
@@ -127,6 +144,14 @@ class Browser:
             route.abort("blockedbyclient")
         else:
             route.continue_()
+
+    def _guard_socket(self, ws: Any) -> None:
+        """A WebSocket: the request routing above never sees one. Refused before it connects when it is off the list."""
+        if self.enforce and not allowed_socket(ws.url, self.task.envelope):
+            self.blocked.append(origin(ws.url))
+            ws.close(code=1008, reason="not on this task's allowed list")
+        else:
+            ws.connect_to_server()
 
     def _watch(self, page: Any) -> None:
         if any(page is p for p in self._watched):  # the first page arrives both as a context event and from new_page()
@@ -142,7 +167,10 @@ class Browser:
             self.page = page  # a new tab opened by the site becomes the page the agent works on
 
     def take_blocked(self) -> list[str]:
+        """Sites refused since the last call, by the request guard, the socket guard and the egress proxy."""
         out, self.blocked = self.blocked, []
+        if self.egress:
+            out += self.egress.take_refused()
         return sorted(set(out))
 
     @property

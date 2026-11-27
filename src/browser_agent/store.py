@@ -33,6 +33,7 @@ ADDED = {
         "variant": "text",  # normal | trap | injected | stop | api, from the task set
         "run_dir": "text",  # the folder under runs/ with this run's screenshots and downloads
         "start_url": "text", "start_snapshot": "text", "start_screenshot": "text",  # the first page, before any action
+        "start_refused": "text",  # sites the network guard refused while the first page loaded (JSON list)
         "handoff": "text",  # why a person is needed, and what they must do (JSON), when the run stopped for one
         "error": "text",  # a sentence, when the run broke rather than finished
     },
