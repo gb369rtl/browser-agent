@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .agent import Paused, Resume
-from .browser import can_show_window
+from .browser import can_show_window, default_channel
 from .gate import allowed_origin
 from .llm import DEFAULT_SPEC, LLM, has_credentials, make_llm, parse_spec
 from .llm.factory import KEY_VARS
@@ -234,7 +234,8 @@ class Runner:
 
     def window(self, p: Paused) -> TakeOver:
         """The take-over window for a paused run. Tests replace this with a headless one and a scripted person."""
-        return TakeOver(p.state, p.url, channel=getattr(self.h, "channel", None) if getattr(self.h, "channel", None) != "auto" else None)
+        channel = getattr(self.h, "channel", "auto")
+        return TakeOver(p.state, p.url, channel=default_channel() if channel == "auto" else channel)
 
     def take_over(self, run_id: str) -> None:
         """Open a browser window for a person at the page the run stopped on. LookupError: the run is not waiting;
@@ -312,6 +313,8 @@ class Runner:
         done = [k for k, v in self.live.items() if v.finished]
         for k in done[: max(0, len(done) - self.KEEP)]:
             del self.live[k]
+        for run_id in list(self.paused):  # runs nobody took over in time: let their cookies go
+            self._held(run_id)
 
     def _work(self) -> None:
         while (job := self.jobs.get()) is not None:
