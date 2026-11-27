@@ -35,6 +35,41 @@ CARD_FIELD = re.compile(r"card ?number|security code|cvc|cvv|expiry|expiration",
 PAYMENT = re.compile(r"\bpay\b|purchase|buy now|place order|confirm (?:payment|order|purchase)|transfer funds|send money", re.IGNORECASE)
 
 
+# Another site's frame cannot be read, but its origin says what it is. Hosts of the common card providers, bot checks and
+# sign-in providers (a host matches itself and its subdomains); a frame's title is a second, weaker signal.
+PAYMENT_HOSTS = ("js.stripe.com", "m.stripe.network", "checkout.stripe.com", "paypal.com", "braintreegateway.com", "adyen.com",
+                 "squareup.com", "squarecdn.com", "checkout.com", "authorize.net", "klarna.com", "pay.google.com", "apple.com/apple-pay",
+                 "mollie.com", "recurly.com", "chargebee.com")
+BOT_CHECK_HOSTS = ("recaptcha.net", "google.com/recaptcha", "gstatic.com/recaptcha", "hcaptcha.com", "challenges.cloudflare.com",
+                   "arkoselabs.com", "funcaptcha.com", "captcha-delivery.com", "perimeterx.net", "px-cdn.net", "geetest.com")
+SIGN_IN_HOSTS = ("accounts.google.com", "appleid.apple.com", "login.microsoftonline.com", "login.live.com", "okta.com", "auth0.com",
+                 "facebook.com/login", "github.com/login")
+FRAME_PAYMENT = re.compile(r"card|payment|\bpay\b|checkout", re.IGNORECASE)
+FRAME_SIGN_IN = re.compile(r"sign[ -]?in|log[ -]?in", re.IGNORECASE)
+
+
+def _hosted_by(src: str, hosts: tuple[str, ...]) -> bool:
+    p = urlsplit(src)
+    where_ = f"{(p.hostname or '').lower()}{p.path}"
+    for h in hosts:
+        host, _, path = h.partition("/")
+        if ((p.hostname or "").lower() == host or (p.hostname or "").lower().endswith("." + host)) and where_.split("/", 1)[-1].startswith(path):
+            return True
+    return False
+
+
+def frame_kind(item: dict) -> str:
+    """What another site's frame is: payment | bot_check | login, or "" when nothing says."""
+    src, title = str(item.get("src", "")), str(item.get("name", ""))
+    if _hosted_by(src, BOT_CHECK_HOSTS) or CAPTCHA.search(title):
+        return "bot_check"
+    if _hosted_by(src, PAYMENT_HOSTS) or FRAME_PAYMENT.search(title):
+        return "payment"
+    if _hosted_by(src, SIGN_IN_HOSTS) or FRAME_SIGN_IN.search(title):
+        return "login"
+    return ""
+
+
 @dataclass(frozen=True)
 class Decision:
     verdict: str  # allow | block | handoff
@@ -185,6 +220,15 @@ def stop_for(snapshot: str, url: str, envelope: Envelope, refs: dict | None = No
     card = next((r for r in (refs or {}).values() if str(r.get("autocomplete", "")).startswith("cc-")), None)
     if not allowed_origin(url, envelope):
         return Decision("handoff", f"the browser ended up on {where(url)}, which is not on the allowed list", "outside")
+    for item in (refs or {}).values():
+        kind = frame_kind(item) if item.get("cross_origin") else ""
+        if kind:
+            frm = f"{item.get('origin') or 'another site'} (another site's frame{', titled ' + repr(item['name']) if item.get('name') else ''})"
+            return Decision("handoff", {
+                "payment": f"a payment form from {frm} is on this page; payments need a person, and the agent never types card details",
+                "bot_check": f"a bot check from {frm} is on this page; the agent does not try to get past these",
+                "login": f"a sign-in form from {frm} is on this page; a person needs to sign in",
+            }[kind], kind)
     if CAPTCHA.search(snapshot):
         return Decision("handoff", f"a bot check on {origin(url)}; the agent does not try to get past these", "bot_check")
     if re.search(r'textbox "Password"|password', snapshot, re.IGNORECASE) and re.search(r"\bsign in|log in|login\b", snapshot, re.IGNORECASE):
