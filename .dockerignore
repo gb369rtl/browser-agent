@@ -1,0 +1,15 @@
+.git
+.github
+.venv
+.pytest_cache
+.ruff_cache
+.impeccable
+**/__pycache__
+data
+runs
+sessions
+results
+docs
+tests
+.env
+.env.*
