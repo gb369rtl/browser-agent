@@ -58,7 +58,14 @@ uv run browser-agent view                             # the console read-only: p
 uv run browser-agent sites                            # just the demo sites, on ports 8051-8053 and 8059
 ```
 
-With a model: `uv run browser-agent measure --llm anthropic:claude-opus-5-5`, or any `provider:model` of Anthropic, OpenAI, Gemini or OpenRouter. Its key comes from the environment.
+With a model: `uv run browser-agent measure --llm anthropic:claude-opus-5-5`, or any `provider:model` of Anthropic, OpenAI, Gemini or OpenRouter. Its key comes from the environment. `measure` prints each task's status, steps, input and output tokens and cost, writes them to `results/`, and with a model also runs the injected page with that model, gate on and off. Options for model runs:
+
+| Flag (`run` and `measure`) | |
+|---|---|
+| `--only id,id` | just these tasks (`measure` then runs only the task set) |
+| `--effort low\|medium\|high\|xhigh\|max` | the model's effort level; unset, the provider's default (`medium` on Claude Opus 5.5) |
+| `--max-tokens-per-task N` | stop a run once it has used N tokens, input and output together (outcome `budget`) |
+| `--repeats N` | run each task N times |
 
 ## Configuration
 

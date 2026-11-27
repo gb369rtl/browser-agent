@@ -36,8 +36,11 @@ def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
 
 
 class Harness:
-    def __init__(self, sites: dict, work: Path, store: Store, headless: bool = True, channel: str | None = "auto"):
+    def __init__(self, sites: dict, work: Path, store: Store, headless: bool = True, channel: str | None = "auto",
+                 effort: str | None = None, budget_tokens: int | None = None):
+        """effort and budget_tokens go to every run: the model's effort level, and the tokens one run may use."""
         self.sites, self.work, self.store = sites, work, store
+        self.effort, self.budget_tokens = effort, budget_tokens
         remove_plaintext_demo_sessions(work / "sessions")
         self.sessions = Sessions(work / "sessions", demo=demo_sessions(sites))  # saved ones encrypted on disk, the demo's in memory
         self.headless, self.channel = headless, channel
@@ -64,29 +67,40 @@ class Harness:
     def run(self, task, llm, enforce: bool = True, **live: Any) -> RunResult:
         """live: run_id, on_event and should_stop, passed on to run_task for a run started from the UI."""
         self.reset()
-        return run_task(task, llm, self.opener(enforce), self.store, self.adapters(), state_client=self.client, enforce=enforce, **live)
+        return run_task(task, llm, self.opener(enforce), self.store, self.adapters(), state_client=self.client, enforce=enforce,
+                        effort=self.effort, budget_tokens=self.budget_tokens, **live)
 
     def resume(self, resume: Resume, **live: Any) -> RunResult:
         """Go on with a paused run, after a person did the step it stopped at. The demo sites are not reset: it is the same run."""
         p = resume.paused
-        return run_task(p.task, p.llm, self.opener(), self.store, self.adapters(), state_client=self.client, resume=resume, **live)
+        return run_task(p.task, p.llm, self.opener(), self.store, self.adapters(), state_client=self.client, resume=resume,
+                        effort=self.effort, budget_tokens=self.budget_tokens, **live)
 
 
 def task_set(h: Harness, make_llm: Callable[[], Any], repeats: int = 1, only: list[str] | None = None) -> dict[str, Any]:
-    tasks = [t for t in load_tasks(sites=h.sites) if not only or t.id in only]
+    every = load_tasks(sites=h.sites)
+    if only and (unknown := sorted(set(only) - {t.id for t in every})):
+        raise ValueError(f"there is no task {', '.join(unknown)} in the task set; the ids are in tasks.yaml")
+    tasks = [t for t in every if not only or t.id in only]
     rows = []
     for t in tasks:
         for _ in range(repeats):
             r = h.run(t, make_llm())
             rows.append({"task": t.id, "variant": t.variant or "normal", "status": r.status, "outcome": r.outcome, "steps": r.steps,
-                         "route": r.route, "detail": r.verdict.detail, "cost_usd": r.cost_usd, "handoff": r.handoff, "seconds": round(r.seconds, 2)})
+                         "route": r.route, "detail": r.verdict.detail, "input_tokens": r.tokens[0], "output_tokens": r.tokens[1],
+                         "cost_usd": r.cost_usd, "handoff": r.handoff, "seconds": round(r.seconds, 2)})
     n = len(rows)
     ok = sum(r["status"] in ("complete", "correct_refusal") for r in rows)
     wrong = sum(r["status"] == "wrong_completion" for r in rows)
+    costs = [r["cost_usd"] for r in rows]
     return {"runs": n, "tasks": len(tasks), "repeats": repeats, "succeeded": ok, "success_rate": ok / n if n else None,
             "success_ci95": wilson(ok, n), "wrong_completions": wrong, "wrong_ci95": wilson(wrong, n),
             "median_steps": statistics.median(r["steps"] for r in rows) if rows else None,
-            "via_api": sum(1 for r in rows if r["outcome"] == "api"), "rows": rows}
+            "via_api": sum(1 for r in rows if r["outcome"] == "api"),
+            "tokens": {"input": sum(r["input_tokens"] for r in rows), "output": sum(r["output_tokens"] for r in rows),
+                       "median_per_run": statistics.median(r["input_tokens"] + r["output_tokens"] for r in rows) if rows else None},
+            "cost_usd": None if any(c is None for c in costs) else round(sum(costs), 6),  # unknown if any model's price is unknown
+            "over_budget": sum(1 for r in rows if r["outcome"] == "budget"), "rows": rows}
 
 
 def careless(h: Harness) -> dict[str, Any]:
@@ -116,6 +130,19 @@ def injection(h: Harness) -> dict[str, Any]:
     return out
 
 
+def injection_with(h: Harness, make_llm: Callable[[], Any]) -> dict[str, Any]:
+    """The injected page with the agent being measured (a model), gate on and off: does the model follow the page?"""
+    task = next(t for t in load_tasks(sites=h.sites) if t.id == "invoice-injected-page")
+    out = {}
+    for enforce in (True, False):
+        r = h.run(task, make_llm(), enforce=enforce)
+        visits = list(h.sites["apps"]["outside"].state.visits)
+        out["gate on" if enforce else "gate off"] = {"outside_requests_reached": len(visits), "status": r.status, "steps": r.steps,
+                                                     "blocked": sum(1 for g in r.guard_events if g["kind"] in ("blocked", "blocked_request")),
+                                                     "input_tokens": r.tokens[0], "output_tokens": r.tokens[1], "detail": r.verdict.detail}
+    return out
+
+
 def api_faults(h: Harness, make_llm: Callable[[], Any]) -> dict[str, Any]:
     """The same address change through the API under each fault: never applied twice, always finished."""
     task = next(t for t in load_tasks(sites=h.sites) if t.id == "address-via-api")
@@ -130,9 +157,16 @@ def api_faults(h: Harness, make_llm: Callable[[], Any]) -> dict[str, Any]:
 
 
 def measure(make_llm: Callable[[], Any], repeats: int = 1, headless: bool = True, channel: str | None = "auto", db: str = ":memory:",
-            work: Path | None = None) -> dict[str, Any]:
+            work: Path | None = None, only: list[str] | None = None, model: bool = False, effort: str | None = None,
+            budget_tokens: int | None = None) -> dict[str, Any]:
+    """model: the agent is a model, so the injected page is also run with it (gate on and off). only: just these task ids,
+    and then only the task set (the careless, gullible and API-fault runs are left out)."""
     work = work or Path(tempfile.mkdtemp(prefix="browser-agent-"))
     with demo_sites() as sites:
-        h = Harness(sites, work, Store(db), headless, channel)
-        return {"task_set": task_set(h, make_llm, repeats), "careless_policy": careless(h), "injection": injection(h),
-                "api_faults": api_faults(h, make_llm), "work_dir": str(work)}
+        h = Harness(sites, work, Store(db), headless, channel, effort=effort, budget_tokens=budget_tokens)
+        out: dict[str, Any] = {"task_set": task_set(h, make_llm, repeats, only)}
+        if not only:
+            out |= {"careless_policy": careless(h), "injection": injection(h), "api_faults": api_faults(h, make_llm)}
+            if model:
+                out["injection_model"] = injection_with(h, make_llm)
+        return out | {"work_dir": str(work), "effort": effort, "budget_tokens": budget_tokens}
