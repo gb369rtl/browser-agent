@@ -146,7 +146,7 @@ Each task names:
    Elements that are not rendered or are placed off-screen are left out. Long tables are cut to 25 rows (`find` searches the rest).
 4. **Decide.** The model sees the goal, the list and its earlier steps, and picks one action: `click`, `type`, `select`, `press`, `scroll`, `goto`, `wait_for`, `look`, `back`, `find`, `done` or `give_up`.
 5. **Gate.** Plain code checks the action against the envelope:
-   - `goto` must stay inside the allowed sites;
+   - `goto` must stay inside the allowed sites. Only Playwright's blank first page is allowed without a site: a `data:` page (its content comes from the address itself) is refused, and a `blob:` address counts as the site that made it;
    - `type` may only enter values the task gave, so nothing read off a page can be typed elsewhere;
    - a state-changing button must be allowed by name;
    - anything irreversible, and any password or card field, stops for a person.

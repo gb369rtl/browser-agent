@@ -86,7 +86,7 @@ Emit = Callable[[str, dict[str, Any]], None]
 
 
 def _handoff(decision_kind: str, reason: str, url: str, screenshot: str | None, step: int, target: dict | None = None) -> dict[str, Any]:
-    site = origin(url) if url and not url.startswith("about:") else ""
+    site = origin(url) if url and "://" in origin(url) else ""  # about:, data: and the like have no site to name
     name = f"'{target['name']}'" if target and target.get("name") else ""
     return {"kind": decision_kind or "other", "title": HANDOFF_TITLES.get(decision_kind, "something a person must decide"), "reason": reason,
             "needs": needs(decision_kind, site, name), "site": site, "url": url, "screenshot": screenshot, "step": step}
