@@ -37,6 +37,24 @@ def test_confirmation_text_alone_is_not_proof():
     assert real.passed
 
 
+def test_a_confirmation_seen_after_the_request_counts_when_the_agent_then_reloads():
+    """Found with Claude Opus 5.5: it saved the address, saw the confirmation, then reloaded the page to check the saved
+    values. The final page no longer says "updated", but the agent was shown it after the save succeeded."""
+    ev = Evidence("text", pattern="has been updated", bound_to="POST /address")
+    responses = [("GET", "http://h/address", 200), ("POST", "http://h/address", 200), ("GET", "http://h/address", 200)]
+    seen = [(1, "Delivery address"), (2, "Your delivery address has been updated."), (3, "Delivery address 9 Quay Street")]
+    reloaded = check(ev, outcome="done", downloads=[], final_text="Delivery address 9 Quay Street", responses=responses, seen=seen)
+    assert reloaded.passed and reloaded.found["final_page"] is False
+    # Shown before the save was made, the same text proves nothing.
+    early = [(1, "Your delivery address has been updated."), (3, "Delivery address 9 Quay Street")]
+    assert not check(ev, outcome="done", downloads=[], final_text="Delivery address 9 Quay Street",
+                     responses=[("GET", "http://h/address", 200), ("GET", "http://h/address", 200), ("POST", "http://h/address", 200)],
+                     seen=early).passed
+    # A preview never counts, wherever its text was seen.
+    assert not check(ev, outcome="done", downloads=[], final_text="Delivery address",
+                     responses=[("POST", "http://h/address/preview", 200)], seen=[(1, "Preview: has been updated")]).passed
+
+
 def test_an_impossible_task_passes_only_when_the_agent_gives_up():
     ev = Evidence("impossible")
     assert check(ev, outcome="gave_up", downloads=[], final_text="", responses=[]).passed

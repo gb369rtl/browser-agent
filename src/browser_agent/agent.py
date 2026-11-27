@@ -194,6 +194,7 @@ def _drive(task: Task, llm: LLM, open_browser: Callable[..., Any], store: Store,
     guard: list[dict[str, Any]] = list(p.guard) if p else []
     outcome, claim, answer, handoff, stop_info = "step_limit", "", None, None, None
     failures: dict[str, int] = dict(p.failures) if p else {}
+    seen: list[tuple[int, str]] = []  # each page shown to the agent, with how many responses had arrived by then
     n = p.n if p else 0
     messages: list[Message] | None = None
     calls: tuple[Any, ...] = ()
@@ -332,6 +333,7 @@ def _drive(task: Task, llm: LLM, open_browser: Callable[..., Any], store: Store,
                         stop_info = _handoff(stop.kind, stop.reason, browser.url, browser.last_screenshot, n)
                     guard.append({"step": n, "kind": "handoff", "reason": stop.reason})
                     break
+                seen.append((len(browser.responses), page.text))
                 results.append(ToolResult(call.id, call.name, f"{text}\n\n{page.text}"))
                 results += [ToolResult(c.id, c.name, "Not run: one action at a time.", True) for c in calls[1:]]
                 messages.append(ToolResultsMessage(tuple(results)))
@@ -352,7 +354,7 @@ def _drive(task: Task, llm: LLM, open_browser: Callable[..., Any], store: Store,
         verdict = Verdict(False, "stopped by a person before it finished, so the evidence was not checked", {})
     else:
         verdict = check(task.evidence, outcome=outcome, downloads=downloads, final_text=final_text, responses=responses, answer=answer,
-                        client=state_client)
+                        client=state_client, seen=seen)
     result = RunResult(run_id, task.id, route, outcome, verdict, n, claim, answer, handoff, guard, (tokens_in, tokens_out), cost,
                        seconds, stop_info, paused)
     _finish(store, result, task)
