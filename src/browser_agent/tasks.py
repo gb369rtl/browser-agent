@@ -8,7 +8,7 @@ may press. Anything outside it is refused, whatever the page or the model says.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -65,3 +65,15 @@ def load_tasks(path: str | Path = DEFAULT_TASKS, sites: dict[str, str] | None = 
         t["envelope"] = Envelope(**t["envelope"])
         out.append(Task(**t))
     return out
+
+
+def task_to_dict(task: Task) -> dict[str, Any]:
+    return asdict(task)
+
+
+def task_from_dict(data: dict[str, Any]) -> Task:
+    """The inverse of task_to_dict: a task stored with a run, so the run can be started again."""
+    d = dict(data)
+    d["evidence"] = Evidence(**d["evidence"])
+    d["envelope"] = Envelope(**d["envelope"])
+    return Task(**d)

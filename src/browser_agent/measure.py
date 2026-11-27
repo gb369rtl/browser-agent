@@ -41,12 +41,11 @@ class Harness:
         prepare_sessions(self.sessions, sites)
         self.headless, self.channel = headless, channel
         self.client = httpx.Client(timeout=5)
-        self.count = 0
 
     def opener(self, enforce: bool = True) -> Callable:
-        def open_browser(task):
-            self.count += 1
-            return Browser(task, self.work / "runs" / f"{self.count:03d}-{task.id}", self.sessions, headless=self.headless,
+        def open_browser(task, run_id):
+            # Named by the run id, so a later run (or a restarted server) never overwrites an earlier run's screenshots.
+            return Browser(task, self.work / "runs" / f"{run_id}-{task.id}"[:96], self.sessions, headless=self.headless,
                            channel=self.channel, enforce=enforce)
         return open_browser
 
@@ -59,9 +58,10 @@ class Harness:
         state.faults["mode"] = "none"
         self.sites["apps"]["outside"].state.visits.clear()
 
-    def run(self, task, llm, enforce: bool = True) -> RunResult:
+    def run(self, task, llm, enforce: bool = True, **live: Any) -> RunResult:
+        """live: run_id, on_event and should_stop, passed on to run_task for a run started from the UI."""
         self.reset()
-        return run_task(task, llm, self.opener(enforce), self.store, self.adapters(), state_client=self.client, enforce=enforce)
+        return run_task(task, llm, self.opener(enforce), self.store, self.adapters(), state_client=self.client, enforce=enforce, **live)
 
 
 def task_set(h: Harness, make_llm: Callable[[], Any], repeats: int = 1, only: list[str] | None = None) -> dict[str, Any]:

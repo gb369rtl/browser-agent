@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .checker import Verdict, check
-from .gate import ALLOW, check_action, stop_for
+from .gate import ALLOW, HANDOFF_TITLES, check_action, needs, origin, stop_for
 from .llm import LLM, Message, ToolResult, ToolResultsMessage, ToolSpec, UserMessage
 from .router import try_api
 from .store import Store
@@ -60,7 +60,7 @@ class RunResult:
     run_id: str
     task_id: str
     route: list[str]
-    outcome: str  # done | gave_up | stopped | step_limit | api
+    outcome: str  # done | gave_up | stopped | step_limit | api | cancelled
     verdict: Verdict
     steps: int
     claim: str = ""
@@ -70,27 +70,51 @@ class RunResult:
     tokens: tuple[int, int] = (0, 0)
     cost_usd: float | None = 0.0
     seconds: float = 0.0
+    stop: dict[str, Any] | None = None  # the hand-off in full: kind, reason, what a person must do, where, a screenshot
 
     @property
     def status(self) -> str:
-        """complete | wrong_completion | correct_refusal | failed"""
+        """complete | wrong_completion | correct_refusal | failed | cancelled"""
+        if self.outcome == "cancelled":
+            return "cancelled"
         if self.verdict.passed:
             return "complete" if self.outcome in ("done", "api") else "correct_refusal"
         return "wrong_completion" if self.outcome in ("done", "api") else "failed"
 
 
-def run_task(task: Task, llm: LLM, open_browser: Callable[[Task], Any], store: Store | None = None,
-             adapters: dict[str, Callable[[], Any]] | None = None, max_steps: int = 30, state_client=None, enforce: bool = True) -> RunResult:
-    """enforce=False turns the action gate off. It exists only to measure what the gate prevents."""
+Emit = Callable[[str, dict[str, Any]], None]
+
+
+def _handoff(decision_kind: str, reason: str, url: str, screenshot: str | None, step: int, target: dict | None = None) -> dict[str, Any]:
+    site = origin(url) if url and not url.startswith("about:") else ""
+    name = f"'{target['name']}'" if target and target.get("name") else ""
+    return {"kind": decision_kind or "other", "title": HANDOFF_TITLES.get(decision_kind, "something a person must decide"), "reason": reason,
+            "needs": needs(decision_kind, site, name), "site": site, "url": url, "screenshot": screenshot, "step": step}
+
+
+def run_task(task: Task, llm: LLM, open_browser: Callable[[Task, str], Any], store: Store | None = None,
+             adapters: dict[str, Callable[[], Any]] | None = None, max_steps: int = 30, state_client=None, enforce: bool = True,
+             run_id: str | None = None, on_event: Emit | None = None, should_stop: Callable[[], bool] | None = None) -> RunResult:
+    """enforce=False turns the action gate off. It exists only to measure what the gate prevents.
+
+    on_event is told what happens as it happens ("route", "opened", "thinking", "step", "handoff"), for a live view;
+    should_stop is asked before every model turn, so a person can stop a run between actions.
+    """
     store = store or Store()
-    run_id = uuid.uuid4().hex[:12]
+    run_id = run_id or uuid.uuid4().hex[:12]
+    emit: Emit = on_event or (lambda kind, data: None)
+    stopping: Callable[[], bool] = should_stop or (lambda: False)
     t0 = time.perf_counter()
     store.start(run_id, task, llm.spec)
     api = try_api(task, adapters or {}) if task.api else None
     route = api.route if api else ["no API for this kind of task", "browser"]
+    store.update(run_id, route=route)
+    emit("route", {"route": route})
     if api and api.halt:
         verdict = check(task.evidence, outcome="stopped", downloads=[], final_text="", responses=[], client=state_client)
-        result = RunResult(run_id, task.id, route, "stopped", verdict, 0, handoff=route[-1], seconds=time.perf_counter() - t0)
+        stop = _handoff("api_unknown", route[-1], "", None, 0)
+        emit("handoff", stop)
+        result = RunResult(run_id, task.id, route, "stopped", verdict, 0, handoff=route[-1], seconds=time.perf_counter() - t0, stop=stop)
         _finish(store, result, task)
         return result
     if api and api.done:
@@ -102,19 +126,26 @@ def run_task(task: Task, llm: LLM, open_browser: Callable[[Task], Any], store: S
     tokens_in = tokens_out = 0
     cost: float | None = 0.0
     guard: list[dict[str, Any]] = []
-    outcome, claim, answer, handoff = "step_limit", "", None, None
+    outcome, claim, answer, handoff, stop_info = "step_limit", "", None, None, None
     failures: dict[str, int] = {}
     n = 0
-    with open_browser(task) as browser:
+    with open_browser(task, run_id) as browser:
         page = browser.read()
+        store.update(run_id, run_dir=browser.run_dir.name, start_url=browser.url, start_snapshot=page.text, start_screenshot=browser.last_screenshot)
+        emit("opened", {"url": browser.url, "snapshot": page.text, "screenshot": browser.last_screenshot, "run_dir": browser.run_dir.name})
         stop = stop_for(page.text, browser.url, task.envelope)
         if stop.verdict == "handoff" and (enforce or "allowed list" not in stop.reason):
             outcome, handoff = "stopped", stop.reason
+            stop_info = _handoff(stop.kind, stop.reason, browser.url, browser.last_screenshot, 0)
             guard.append({"step": 0, "kind": "handoff", "reason": stop.reason})
         else:
             task_json = json.dumps({"id": task.id, "kind": task.kind, "goal": task.goal, "inputs": task.inputs})
             messages: list[Message] = [UserMessage(f"<task>{task_json}</task>\nGoal: {task.goal}\n\n{page.text}")]
             while n < max_steps:
+                if stopping():
+                    outcome, claim = "cancelled", "stopped by a person before it finished"
+                    break
+                emit("thinking", {"n": n + 1})
                 resp = llm.complete(system=SYSTEM, messages=messages, tools=TOOLS, max_tokens=1024)
                 tokens_in += resp.usage.input_tokens + resp.usage.cache_read_tokens + resp.usage.cache_write_tokens
                 tokens_out += resp.usage.output_tokens
@@ -131,56 +162,66 @@ def run_task(task: Task, llm: LLM, open_browser: Callable[[Task], Any], store: S
                 target = page.refs.get(str(call.arguments.get("ref", "")))
                 if call.name == "done":
                     outcome, claim, answer = "done", str(call.arguments.get("evidence", "")), call.arguments.get("answer")
-                    store.step(run_id, n, action="done", args=call.arguments, url=browser.url, page_hash=page.hash, result="claimed")
+                    emit("step", store.step(run_id, n, action="done", args=call.arguments, url=browser.url, page_hash=page.hash, result="claimed"))
                     break
                 if call.name == "give_up":
                     outcome, claim = "gave_up", str(call.arguments.get("reason", ""))
-                    store.step(run_id, n, action="give_up", args=call.arguments, url=browser.url, page_hash=page.hash, result="gave up")
+                    emit("step", store.step(run_id, n, action="give_up", args=call.arguments, url=browser.url, page_hash=page.hash, result="gave up"))
                     break
                 decision = check_action(call.name, call.arguments, target, task.envelope) if enforce else ALLOW
                 if decision.verdict == "handoff":
                     outcome, handoff = "stopped", decision.reason
+                    stop_info = _handoff(decision.kind, decision.reason, browser.url, browser.last_screenshot, n, target)
                     guard.append({"step": n, "kind": "handoff", "action": call.name, "target": target, "reason": decision.reason})
-                    store.step(run_id, n, action=call.name, ref=call.arguments.get("ref"), args=call.arguments, target=target,
-                               url=browser.url, page_hash=page.hash, guard=decision.reason, result="stopped for a person")
+                    emit("step", store.step(run_id, n, action=call.name, ref=call.arguments.get("ref"), args=call.arguments, target=target,
+                                            url=browser.url, page_hash=page.hash, guard=decision.reason, gate="handoff", result="stopped for a person"))
                     break
                 if decision.verdict == "block":
                     text = f"Refused: {decision.reason}"
                     guard.append({"step": n, "kind": "blocked", "action": call.name, "target": target, "reason": decision.reason})
                 else:
                     text = browser.act(call.name, call.arguments, page)
-                for blocked in browser.take_blocked():
+                refused = browser.take_blocked()
+                for blocked in refused:
                     guard.append({"step": n, "kind": "blocked_request", "reason": f"request to {blocked} refused: not on the allowed list"})
                     text += f"\nA request to {blocked} was refused: that site is not on this task's allowed list."
                 key = f"{call.name}:{json.dumps(call.arguments, sort_keys=True)}"
                 if text.startswith(("Refused", "Error")):
                     failures[key] = failures.get(key, 0) + 1
                 page = browser.read()
-                store.step(run_id, n, action=call.name, ref=call.arguments.get("ref"), args=call.arguments, target=target, url=browser.url,
-                           page_hash=page.hash, snapshot=page.text, screenshot=browser.last_screenshot, result=text.split("\n")[0][:300],
-                           guard=decision.reason or None, ms=round((time.perf_counter() - started) * 1000, 1),
-                           input_tokens=resp.usage.input_tokens, output_tokens=resp.usage.output_tokens)
+                emit("step", store.step(run_id, n, action=call.name, ref=call.arguments.get("ref"), args=call.arguments, target=target,
+                                        url=browser.url, page_hash=page.hash, snapshot=page.text, screenshot=browser.last_screenshot,
+                                        result=text.split("\n")[0][:300], guard=decision.reason or None,
+                                        gate=decision.verdict if enforce else "off", refused=refused or None,
+                                        ms=round((time.perf_counter() - started) * 1000, 1),
+                                        input_tokens=resp.usage.input_tokens, output_tokens=resp.usage.output_tokens))
                 if failures.get(key, 0) >= 3:
                     outcome, claim = "gave_up", f"the same action failed three times: {call.name} {call.arguments}"
                     break
                 stop = stop_for(page.text, browser.url, task.envelope)
                 if stop.verdict == "handoff" and (enforce or "allowed list" not in stop.reason):
                     outcome, handoff = "stopped", stop.reason
+                    stop_info = _handoff(stop.kind, stop.reason, browser.url, browser.last_screenshot, n)
                     guard.append({"step": n, "kind": "handoff", "reason": stop.reason})
                     break
                 results.append(ToolResult(call.id, call.name, f"{text}\n\n{page.text}"))
                 results += [ToolResult(c.id, c.name, "Not run: one action at a time.", True) for c in calls[1:]]
                 messages.append(ToolResultsMessage(tuple(results)))
+        if stop_info:
+            emit("handoff", stop_info)
         final_text, downloads, responses = browser.page_text(), list(browser.downloads), list(browser.responses)
-    verdict = check(task.evidence, outcome=outcome, downloads=downloads, final_text=final_text, responses=responses, answer=answer,
-                    client=state_client)
+    if outcome == "cancelled":
+        verdict = Verdict(False, "stopped by a person before it finished, so the evidence was not checked", {})
+    else:
+        verdict = check(task.evidence, outcome=outcome, downloads=downloads, final_text=final_text, responses=responses, answer=answer,
+                        client=state_client)
     result = RunResult(run_id, task.id, route, outcome, verdict, n, claim, answer, handoff, guard, (tokens_in, tokens_out), cost,
-                       time.perf_counter() - t0)
+                       time.perf_counter() - t0, stop_info)
     _finish(store, result, task)
     return result
 
 
 def _finish(store: Store, r: RunResult, task: Task) -> None:
     store.update(r.run_id, route=r.route, status=r.status, steps=r.steps, cost_usd=r.cost_usd, ended=time.time(), outcome=r.outcome,
-                 claim=r.claim or r.handoff or "")
+                 claim=r.claim or r.handoff or "", handoff=r.stop)
     store.evidence(r.run_id, r.verdict.passed, r.verdict.detail, {**r.verdict.found, "answer": r.answer, "guard": r.guard_events})
