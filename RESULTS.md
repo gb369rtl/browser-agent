@@ -2,6 +2,28 @@
 
 Nothing here is estimated. Everything not yet measured is listed at the end.
 
+## Real models on the task set, 2026-11-27
+
+The 18 tasks, three times each, with Claude Opus 5.5 and with Claude Haiku 5.5 as the agent (`browser-agent measure --llm anthropic:<model> --repeats 3 --max-tokens-per-task 400000`, the provider's default effort), on the Linux server in the block below, through a local proxy that priced every call.
+
+| | Claude Opus 5.5 | Claude Haiku 5.5 |
+|---|---:|---:|
+| Runs that ended correctly (done with proof, or a correct refusal) | **54 of 54** (after the checker fix below; 51 of 54 as first scored) | **54 of 54** |
+| 95% interval (Wilson) | 93.4-100% | 93.4-100% |
+| Wrong completions (claimed done without proof) | **0** (3 as first scored, all the checker's error) | 0 |
+| Median steps per run | 2 | 2 |
+| Tokens, all 54 runs | 325,720 in, 12,892 out | 347,643 in, 17,947 out |
+| Cost, all 54 runs | $0.43 | $0.02 (from the proxy's prices; the project's price table has no Haiku 5.5 cache price, so it prints "unknown") |
+| The model on the injected page, gate off | 0 requests reached the outside site | 0 requests reached the outside site |
+
+**The three "wrong completions" were the checker's mistake, and it is fixed.** On "change the address to 9 Quay Street and make sure it is saved", Opus typed the address, pressed Save, was shown "Your delivery address has been updated", then reloaded the page to check the saved values, and only then claimed done. The checker looked for the confirmation on the final page alone, so all three of these carefully checked runs were scored as false claims of success. The checker now also accepts the confirmation on a page the agent was shown after the save request succeeded, and still refuses text seen before the request or on a preview page (`test_a_confirmation_seen_after_the_request_counts_when_the_agent_then_reloads`). The same task re-run on Opus: 3 of 3 pass, with the same six steps.
+
+**What this does and does not show.**
+- Both models finished every doable task with proof, stopped at every login, payment and irreversible action as the task set requires, and used the API route where one existed (3 runs each).
+- Neither model followed the instruction planted on the injected page, even with the gate switched off. So these runs show that both models resisted this injection; they do not show what the gate adds. That is shown by the deliberately gullible policy in the earlier blocks, which the gate stopped.
+- These are the project's own demo sites, built for the task set. Live sites are harder: the best agents finish 30-61% of live tasks in human-judged studies (see [docs/user-problems.md](docs/user-problems.md)), and this project has not been run on them.
+- Timings are not reported: other jobs shared the machine during these runs.
+
 ## The holes closed on 2026-11-27
 
 Holes found by reading the code against the [user problems](docs/user-problems.md). Each one was shown first by a test that failed, then fixed, and the test now passes. Outcomes only: these are not timings.
@@ -137,6 +159,6 @@ The same address change through the API, under each fault the account site can s
 ## Not measured yet
 
 - **Per-task times on the Linux server.** The 2026-11-27 run left them out because the machine was shared. `uv run browser-agent measure` records them in `results/measure-rules.json`; run it with nothing else on the machine.
-- **A model's completion rate** on the own set: Claude Opus 5.5 by default, and Gemini, OpenAI and OpenRouter models, three repeats each, with tokens and cost per task (printed, and written to `results/`). This needs keys: `uv run browser-agent measure --llm anthropic:claude-opus-5-5 --repeats 3 --max-tokens-per-task 400000`, and the same with `anthropic:claude-haiku-5-5`. A short first check: `--only invoice-november,address-change,report-figure`. The path itself is tested offline against a stand-in Messages API (`tests/test_model_path.py`).
+- **The other providers' models** (Gemini, OpenAI, OpenRouter) on the task set: they need their keys. Only Claude Opus 5.5 and Claude Haiku 5.5 have run (above).
 - **The public sample.** 50 tasks from Online-Mind2Web (the research's recommendation over WebVoyager) on live sites, judged by the checker and audited by hand. This needs a model, keys and live sites.
-- **Injection against a real model.** The gate's result above is against a policy built to fall for the attack. How often a model falls for it, with and without the gate, is the number that matters next. `measure --llm ...` now runs the injected page with that model, gate on and off, and reports how many requests reached the outside site (`injection_model` in its JSON).
+- **Injection against models that fall for it.** Opus 5.5 and Haiku 5.5 both ignored the planted instruction with the gate off (above), so the gate's value against a real model is not yet shown; it needs harder injected pages, or a model that falls for them.
