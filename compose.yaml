@@ -1,0 +1,26 @@
+# The console on http://127.0.0.1:8050/, with no key needed: the rule-based stand-in is the agent.
+#   docker compose up --build
+# Keys come from your shell (see .env.example) and are passed through, never written into a file.
+# Every port is bound to localhost only: the console has no login.
+services:
+  browser-agent:
+    build: .
+    image: browser-agent:dev
+    init: true          # Chromium starts helper processes; an init process reaps them
+    shm_size: "1gb"     # Chromium uses /dev/shm; Docker's default 64 MB is too small
+    ports:
+      - "127.0.0.1:8050:8050"              # the console
+      - "127.0.0.1:8051-8053:8051-8053"    # the demo sites, so "Open the page it stopped on" works from your browser
+      - "127.0.0.1:8059:8059"              # the outside site the injected page points at
+    environment:
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+    volumes:
+      - data:/data      # runs, screenshots, downloads and the demo sessions
+    restart: unless-stopped
+
+volumes:
+  data:

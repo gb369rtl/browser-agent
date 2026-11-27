@@ -22,3 +22,6 @@ sessions/
 # Secrets never belong in the repo
 .env
 .env.*
+
+# ...but the list of variable names is documentation
+!.env.example

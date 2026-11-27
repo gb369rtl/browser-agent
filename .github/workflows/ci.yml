@@ -1,0 +1,48 @@
+# Tests on every push and pull request, with no keys: the agent is the rule-based stand-in and the
+# browser is Playwright's Chromium against the demo sites the tests start. A second job builds the
+# image and checks that the container answers /healthz.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+      - name: Install the project
+        run: uv sync --frozen
+      - name: Install Playwright's Chromium and its system libraries
+        run: uv run playwright install --with-deps --only-shell chromium
+      - name: Tests
+        run: uv run pytest -q
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - name: Build the image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          push: false
+          tags: browser-agent:dev
+      - name: Start the container and check /healthz
+        run: |
+          docker run -d --name browser-agent --init --shm-size 1g -p 127.0.0.1:8050:8050 browser-agent:dev
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8050/healthz; then exit 0; fi
+            sleep 2
+          done
+          docker logs browser-agent
+          exit 1
