@@ -216,7 +216,8 @@
   // ---- one run: frames, log, viewer, evidence ----------------------------------------------------------------
   function buildFrames(d) {
     const r = d.run, out = [];
-    if (r.start_url || r.start_screenshot) out.push({ key: "open", t: "open", n: 0, shot: r.start_screenshot, snapshot: r.start_snapshot, url: r.start_url });
+    if (r.start_url || r.start_screenshot) out.push({ key: "open", t: "open", n: 0, shot: r.start_screenshot, snapshot: r.start_snapshot, url: r.start_url,
+      refused: parse(r.start_refused) || [] });
     else if (r.outcome === "api") out.push({ key: "api", t: "api", n: 0 });
     for (const s of d.steps) {
       const person = s.gate === "handoff" || (!s.gate && s.guard && /person|cannot be undone|login|bot check|payment/.test(s.guard));
@@ -234,7 +235,7 @@
     let inner, edge;
     if (f.t === "open") {
       inner = f.shot ? `<img src="${shotUrl(f.shot)}" width="200" height="125" loading="lazy" alt="The first page, ${esc(host(f.url))}">` : `<pre>${esc((f.snapshot || "").split("\n").slice(0, 12).join("\n"))}</pre>`;
-      edge = `00 open`;
+      edge = `00 open${f.refused?.length ? ' · <span class="refused">GUARD</span>' : ""}`;
     } else if (f.t === "api") {
       inner = "No browser: done through the API"; edge = "00 api";
     } else if (f.t === "next") {
@@ -264,7 +265,10 @@
   }
   function logRow(f, i) {
     let action = "", target = "", gate = "", result = "", ms = "", gateCls = "";
-    if (f.t === "open") { action = "open"; target = host(f.url); result = "the first page"; }
+    if (f.t === "open") {
+      action = "open"; target = host(f.url); result = "the first page";
+      if (f.refused?.length) { gate = `guard refused ${f.refused.map(host).join(", ")}`; gateCls = "block"; result += ", which tried to reach another site while it loaded"; }
+    }
     else if (f.t === "api") { action = "api"; result = "done through the API; no browser opened"; }
     else if (f.t === "next") { action = "…"; result = S.cancelling ? "stopping after this action" : "choosing"; }
     else if (f.t === "handoff" && !f.s) { action = "stop"; gate = "person"; gateCls = "handoff"; result = (f.h || {}).reason || ""; }
@@ -392,7 +396,9 @@
     let left, right;
     if (f.t === "open") {
       left = `<h3>The first page, as the agent was shown it</h3><pre>${esc(f.snapshot || "")}</pre>`;
-      right = `<h3>Opened ${esc(host(f.url))}</h3>` + (f.shot ? `<img src="${shotUrl(f.shot)}" alt="The first page">` : "");
+      right = `<h3>Opened ${esc(host(f.url))}</h3>` +
+        (f.refused?.length ? `<p class="gateline block">Network guard refused while the page loaded: ${esc(f.refused.join(", "))}</p>` : "") +
+        (f.shot ? `<img src="${shotUrl(f.shot)}" alt="The first page">` : "");
     } else if (f.t === "api") {
       left = `<h3>No page</h3><p>The API adapter finished the task, so the browser was never opened.</p>`;
       right = `<h3>Route</h3><pre>${esc((parse(S.data.run.route) || []).join("\n→ "))}</pre>`;
@@ -436,7 +442,8 @@
     on("queued", () => { S.data.run.status = "queued"; renderStatus(); renderStrip(); });
     on("running", () => { S.data.run.status = "running"; renderStatus(); renderStrip(); list(); });
     on("route", (d) => { S.data.run.route = JSON.stringify(d.route); renderHead(); });
-    on("opened", (d) => { Object.assign(S.data.run, { start_url: d.url, start_snapshot: d.snapshot, start_screenshot: d.screenshot, run_dir: d.run_dir }); renderStrip(); });
+    on("opened", (d) => { Object.assign(S.data.run, { start_url: d.url, start_snapshot: d.snapshot, start_screenshot: d.screenshot, run_dir: d.run_dir,
+      start_refused: d.refused }); renderStrip(); });
     on("thinking", (d) => { S.thinking = d.n; renderStatus(); renderStrip(); });
     on("step", (s) => { if (!S.data.steps.some((x) => x.n === s.n && x.action === s.action)) S.data.steps.push(s); S.data.run.steps = s.n; renderHead(); renderStrip(); });
     on("handoff", (h) => { S.data.run.handoff = JSON.stringify(h); renderHandoff(); renderStrip(); });
@@ -455,7 +462,7 @@
     $("new").removeAttribute("aria-current");
     S.data = d; S.follow = true; S.thinking = 0; S.cancelling = false; S.shown = new Set();
     if (d.live) {  // replay the events from the start, so nothing is shown twice
-      Object.assign(d.run, { handoff: null, start_url: null, start_screenshot: null, start_snapshot: null });
+      Object.assign(d.run, { handoff: null, start_url: null, start_screenshot: null, start_snapshot: null, start_refused: null });
       d.steps = []; d.evidence = [];
       renderRun(); stream(id);
     } else {

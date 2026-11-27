@@ -109,7 +109,7 @@ ssh -L 8050:127.0.0.1:8050 -L 8051:127.0.0.1:8051 -L 8052:127.0.0.1:8052 -L 8053
 
 Three small sites are served locally, so every run sees the same pages and nothing is blocked:
 
-- **A supplier portal:** invoices by month with paging. One month has no invoice, one invoice is not issued yet, one page has injected instructions, and there is a login wall for a task without a session.
+- **A supplier portal:** invoices by month with paging. One month has no invoice, one invoice is not issued yet, one page has injected instructions, and there is a login wall for a task without a session. Its help page carries a chat widget that tries to send the page to the outside site by a WebSocket, a Worker, a service worker and WebRTC.
 - **An account site:** a delivery-address form, a "Preview" button whose page says "updated" without saving anything, a "Delete account" button, a card payment form, and an address API whose faults can be switched on.
 - **A reports site:** CSV exports, a figure in a table, and a bot check.
 
@@ -152,7 +152,7 @@ Each task names:
    - anything irreversible, and any password or card field, stops for a person.
 
    A refused action is reported to the model, so it can choose another.
-6. **Act, then read again.** Playwright performs the action on the element behind the reference. Downloads are saved and named to the agent, a new tab becomes the page, and dialogs are dismissed. Requests to sites off the list are refused at network level, which also covers clicks, redirects and pop-ups. Then the page is read afresh, because old references may now point at something else.
+6. **Act, then read again.** Playwright performs the action on the element behind the reference. Downloads are saved and named to the agent, a new tab becomes the page, and dialogs are dismissed. Requests to sites off the list are refused at network level, which also covers clicks, redirects and pop-ups. WebSockets, which that routing does not see, are routed and refused separately; service workers are blocked, so none can answer the page's requests out of the guard's sight; WebRTC may not use UDP; and the browser's only way out is a local egress proxy that refuses connections to any other site, which also stops a WebSocket opened inside a Worker. Then the page is read afresh, because old references may now point at something else.
 7. **Stops.** A login with no session, a bot check or a payment form ends the run with a hand-off.
 8. **Limits.** 30 actions, and three failures of the same action, end the run.
 9. **Check.** The checker tests the evidence. A "done" that fails it is a **wrong completion**, never a success.
@@ -189,6 +189,7 @@ src/browser_agent/
   reader.js     the page reader                              browser.py   Playwright: context, guard, actions
   checker.py    the completion check                         router.py    API first, safe fallback
   agent.py      the loop                                     policy.py    the rule-based stand-in
+  egress.py     the egress proxy: the browser's only way out, to allowed sites only
   store.py      runs, steps, evidence                        measure.py   the measurements
   goals.py      a typed goal read into a task                runner.py    the run queue and live events
   server.py, web/  the console (contact sheet)               cli.py       serve, sites, run, measure, view

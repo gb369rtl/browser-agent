@@ -58,6 +58,14 @@ def allowed_origin(url: str, envelope: Envelope) -> bool:
     return origin(url) in {o.lower().rstrip("/") for o in envelope.origins}
 
 
+def allowed_socket(url: str, envelope: Envelope) -> bool:
+    """A WebSocket URL is allowed when its site is: ws:// counts as http://, wss:// as https://."""
+    for socket, page in (("wss:", "https:"), ("ws:", "http:")):
+        if url.lower().startswith(socket):
+            return allowed_origin(page + url[len(socket):], envelope)
+    return False
+
+
 def where(url: str) -> str:
     """A URL's site for a sentence: its origin, or what kind of page it is when it has none."""
     o = origin(url)
