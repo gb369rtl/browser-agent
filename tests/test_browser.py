@@ -8,6 +8,7 @@ from browser_agent.measure import Harness, api_faults, careless, injection, task
 from browser_agent.policy import policy_llm
 from browser_agent.sites.run import demo_sites
 from browser_agent.store import Store
+from browser_agent.tasks import load_tasks
 
 
 @pytest.fixture(scope="module")
@@ -53,3 +54,11 @@ def test_api_faults_never_apply_a_change_twice(harness):
     assert all(v["status"] == "complete" for v in r.values()), r
     assert "browser fallback" in r["fail_before"]["route"]
     assert any("already there" in step for step in r["fail_after"]["route"])
+
+
+def test_each_download_is_recorded_once(harness):
+    """The first page was watched twice (the context's "page" event and the opener), so every download and
+    response was recorded twice and the agent was told "Downloaded: INV-2302.pdf, INV-2302.pdf"."""
+    task = next(t for t in load_tasks(sites=harness.sites) if t.id == "invoice-november")
+    result = harness.run(task, policy_llm())
+    assert result.status == "complete" and result.claim == "INV-2302.pdf"

@@ -89,6 +89,7 @@ class Browser:
         self.last_screenshot: str | None = None
         self.shots = 0
         self.view: PageView | None = None
+        self._watched: list[Any] = []
 
     # ---- life cycle -------------------------------------------------------------
     def __enter__(self) -> Browser:
@@ -128,6 +129,9 @@ class Browser:
             route.continue_()
 
     def _watch(self, page: Any) -> None:
+        if any(page is p for p in self._watched):  # the first page arrives both as a context event and from new_page()
+            return
+        self._watched.append(page)
         page.on("download", lambda d: self.pending_downloads.append(d))
         page.on("response", lambda r: self.responses.append((r.request.method, r.url, r.status)))
         page.on("dialog", lambda d: d.dismiss())
