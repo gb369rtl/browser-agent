@@ -7,8 +7,8 @@
   level, so a click, a redirect or a pop-up cannot reach a site that `goto` would refuse.
 - Downloads are saved to the run's folder and reported to the agent by file name.
 - New tabs become the current page; dialogs are dismissed.
-- By default it drives the Chrome already installed on the machine (channel "chrome"),
-  so no browser download is needed; `channel=None` uses Playwright's own Chromium.
+- It drives the Chrome installed on the machine if there is one (channel "chrome"), and
+  Playwright's own Chromium otherwise (`playwright install chromium`).
 """
 
 from __future__ import annotations
@@ -66,11 +66,22 @@ def render(snapshot: dict[str, Any]) -> tuple[str, dict[str, dict[str, Any]]]:
     return "\n".join(lines), refs
 
 
+def default_channel() -> str | None:
+    """'chrome' when Google Chrome is installed, else None: Playwright's own Chromium."""
+    import os
+    import shutil
+
+    candidates = [shutil.which("google-chrome"), shutil.which("google-chrome-stable"), shutil.which("chrome"),
+                  os.path.expandvars(r"%ProgramFiles%\Google\Chrome\Application\chrome.exe"),
+                  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]
+    return "chrome" if any(c and os.path.exists(c) for c in candidates) else None
+
+
 class Browser:
-    def __init__(self, task: Task, run_dir: Path, sessions: Path | None = None, *, headless: bool = True, channel: str | None = "chrome",
+    def __init__(self, task: Task, run_dir: Path, sessions: Path | None = None, *, headless: bool = True, channel: str | None = "auto",
                  enforce: bool = True, screenshots: bool = True):
         self.task, self.run_dir, self.sessions = task, Path(run_dir), sessions
-        self.headless, self.channel, self.enforce, self.screenshots = headless, channel, enforce, screenshots
+        self.headless, self.channel, self.enforce, self.screenshots = headless, default_channel() if channel == "auto" else channel, enforce, screenshots
         self.downloads: list[Path] = []
         self.responses: list[tuple[str, str, int]] = []
         self.blocked: list[str] = []

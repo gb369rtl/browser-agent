@@ -35,7 +35,7 @@ def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
 
 
 class Harness:
-    def __init__(self, sites: dict, work: Path, store: Store, headless: bool = True, channel: str | None = "chrome"):
+    def __init__(self, sites: dict, work: Path, store: Store, headless: bool = True, channel: str | None = "auto"):
         self.sites, self.work, self.store = sites, work, store
         self.sessions = work / "sessions"
         prepare_sessions(self.sessions, sites)
@@ -121,7 +121,7 @@ def api_faults(h: Harness, make_llm: Callable[[], Any]) -> dict[str, Any]:
     return out
 
 
-def measure(make_llm: Callable[[], Any], repeats: int = 1, headless: bool = True, channel: str | None = "chrome", db: str = ":memory:",
+def measure(make_llm: Callable[[], Any], repeats: int = 1, headless: bool = True, channel: str | None = "auto", db: str = ":memory:",
             work: Path | None = None) -> dict[str, Any]:
     work = work or Path(tempfile.mkdtemp(prefix="browser-agent-"))
     with demo_sites() as sites:
