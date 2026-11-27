@@ -92,6 +92,10 @@ class Store:
         with self.lock:
             return dict(self.db.execute("select * from steps where rowid = ?", (cur.lastrowid,)).fetchone())
 
+    def clear_evidence(self, run_id: str) -> None:
+        """A run that goes on after a hand-off is checked again at its new end; its first verdict is dropped."""
+        self._run("delete from evidence where run_id = ?", (run_id,))
+
     def evidence(self, run_id: str, passed: bool, detail: str, found: dict) -> None:
         self._run("insert into evidence values (?,?,?,?)", (run_id, int(passed), detail, json.dumps(found, default=str)))
 

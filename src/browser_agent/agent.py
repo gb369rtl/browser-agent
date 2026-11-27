@@ -4,6 +4,11 @@ One action per model turn. After every action the page is read again, because a 
 can make old references point at something else. The run ends when the agent claims it
 is done (a claim the checker then tests), gives up, hits a stop that needs a person, or
 uses its 30 actions.
+
+A stop at a login or a bot check can be taken over: the run's state is held (`Paused`: the
+conversation, the step count, the browser's cookies, where it stopped), a person does the
+step, and `run_task(..., resume=Resume(...))` goes on with the same run from there, with
+the resumption recorded in its step log.
 """
 
 from __future__ import annotations
@@ -12,7 +17,8 @@ import json
 import time
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -21,7 +27,7 @@ from .gate import ALLOW, HANDOFF_TITLES, check_action, needs, origin, stop_for
 from .llm import LLM, Message, ToolResult, ToolResultsMessage, ToolSpec, UserMessage
 from .router import try_api
 from .store import Store
-from .tasks import Task
+from .tasks import Evidence, Task, task_to_dict
 
 SYSTEM = """You operate a web browser to finish one task for a person.
 
@@ -72,6 +78,7 @@ class RunResult:
     cost_usd: float | None = 0.0
     seconds: float = 0.0
     stop: dict[str, Any] | None = None  # the hand-off in full: kind, reason, what a person must do, where, a screenshot
+    paused: Paused | None = None  # set when the stop can be taken over: what the run needs to go on
 
     @property
     def status(self) -> str:
@@ -84,6 +91,43 @@ class RunResult:
 
 
 Emit = Callable[[str, dict[str, Any]], None]
+RESUMABLE = {"login", "bot_check"}  # a person can do these steps, and the run can go on after them
+
+
+@dataclass
+class Paused:
+    """A run stopped at a login or a bot check, held in memory so a person can do the step and the run go on."""
+
+    task: Task
+    llm: LLM
+    route: list[str]
+    messages: list[Message] | None  # the conversation so far; None when it stopped before the agent's first turn
+    pending: tuple[Any, ...]  # the tool calls of the agent's last turn, whose results it has not been given (its action led here)
+    n: int
+    tokens: tuple[int, int]
+    cost: float | None
+    guard: list[dict[str, Any]]
+    failures: dict[str, int]
+    state: dict[str, Any]  # the browser's cookies and storage when it stopped: held in memory, never written
+    url: str  # the page it stopped on
+    back_to: str  # where to go on from when the person's own page will not do: the page before the stop, or the start
+    stop: dict[str, Any]
+    shots: int  # screenshots so far, so the resumed run's are numbered after them
+    downloads: list[Path]
+    responses: list[tuple[str, str, int]]
+    seconds: float  # how long it ran before it stopped
+    paused_at: float = field(default_factory=time.time)
+
+
+@dataclass
+class Resume:
+    """How a paused run goes on: with these cookies and storage, from this page, after a person did this."""
+
+    paused: Paused
+    state: dict[str, Any]
+    url: str
+    how: str  # in words, for the log: "a person signed in in a take-over window", ...
+    evidence: Evidence | None = None  # new evidence, when the task could only stop before (see Runner.resume)
 
 
 def _handoff(decision_kind: str, reason: str, url: str, screenshot: str | None, step: int, target: dict | None = None) -> dict[str, Any]:
@@ -93,19 +137,24 @@ def _handoff(decision_kind: str, reason: str, url: str, screenshot: str | None, 
             "needs": needs(decision_kind, site, name), "site": site, "url": url, "screenshot": screenshot, "step": step}
 
 
-def run_task(task: Task, llm: LLM, open_browser: Callable[[Task, str], Any], store: Store | None = None,
+def run_task(task: Task, llm: LLM, open_browser: Callable[..., Any], store: Store | None = None,
              adapters: dict[str, Callable[[], Any]] | None = None, max_steps: int = 30, state_client=None, enforce: bool = True,
-             run_id: str | None = None, on_event: Emit | None = None, should_stop: Callable[[], bool] | None = None) -> RunResult:
+             run_id: str | None = None, on_event: Emit | None = None, should_stop: Callable[[], bool] | None = None,
+             resume: Resume | None = None) -> RunResult:
     """enforce=False turns the action gate off. It exists only to measure what the gate prevents.
 
     on_event is told what happens as it happens ("route", "opened", "thinking", "step", "handoff"), for a live view;
     should_stop is asked before every model turn, so a person can stop a run between actions.
+    resume goes on with a paused run (same run_id) instead of starting one: no route, the browser opened with the
+    person's cookies at the page to go on from, and the conversation, steps and tokens carried on.
     """
     store = store or Store()
     run_id = run_id or uuid.uuid4().hex[:12]
     emit: Emit = on_event or (lambda kind, data: None)
     stopping: Callable[[], bool] = should_stop or (lambda: False)
     t0 = time.perf_counter()
+    if resume:
+        return _drive(task, llm, open_browser, store, max_steps, state_client, enforce, run_id, emit, stopping, t0, resume.paused.route, resume)
     store.start(run_id, task, llm.spec)
     api = try_api(task, adapters or {}) if task.api else None
     route = api.route if api else ["no API for this kind of task", "browser"]
@@ -123,32 +172,61 @@ def run_task(task: Task, llm: LLM, open_browser: Callable[[Task, str], Any], sto
         result = RunResult(run_id, task.id, route, "api", verdict, 0, claim="the API call succeeded", seconds=time.perf_counter() - t0)
         _finish(store, result, task)
         return result
+    return _drive(task, llm, open_browser, store, max_steps, state_client, enforce, run_id, emit, stopping, t0, route, None)
 
-    tokens_in = tokens_out = 0
-    cost: float | None = 0.0
-    guard: list[dict[str, Any]] = []
+
+def _drive(task: Task, llm: LLM, open_browser: Callable[..., Any], store: Store, max_steps: int, state_client, enforce: bool, run_id: str,
+           emit: Emit, stopping: Callable[[], bool], t0: float, route: list[str], resume: Resume | None) -> RunResult:
+    """The browser part of a run: open, then observe, decide, gate and act until the run ends or stops for a person."""
+    p = resume.paused if resume else None
+    if resume and resume.evidence is not None:
+        task = replace(task, evidence=resume.evidence)
+    tokens_in, tokens_out = p.tokens if p else (0, 0)
+    cost: float | None = p.cost if p else 0.0
+    guard: list[dict[str, Any]] = list(p.guard) if p else []
     outcome, claim, answer, handoff, stop_info = "step_limit", "", None, None, None
-    failures: dict[str, int] = {}
-    n = 0
-    with open_browser(task, run_id) as browser:
+    failures: dict[str, int] = dict(p.failures) if p else {}
+    n = p.n if p else 0
+    messages: list[Message] | None = None
+    calls: tuple[Any, ...] = ()
+    back_to = task.start  # the page before the latest action: where a resumed run goes on from
+    opening = {"state": resume.state, "start": resume.url, "shots": p.shots, "downloads": p.downloads, "responses": p.responses} if resume else {}
+    with open_browser(task, run_id, **opening) as browser:
         page = browser.read()
         loading = browser.take_blocked()  # what the first page tried to reach while it loaded, before any action
         for blocked in loading:
-            guard.append({"step": 0, "kind": "blocked_request", "reason": f"request to {blocked} refused: not on the allowed list"})
-        store.update(run_id, run_dir=browser.run_dir.name, start_url=browser.url, start_snapshot=page.text, start_screenshot=browser.last_screenshot,
-                     start_refused=loading or None)
-        emit("opened", {"url": browser.url, "snapshot": page.text, "screenshot": browser.last_screenshot, "run_dir": browser.run_dir.name,
-                        "refused": loading})
+            guard.append({"step": n, "kind": "blocked_request", "reason": f"request to {blocked} refused: not on the allowed list"})
+        if resume:
+            _record_resume(store, run_id, task, resume, browser, page, emit)
+            guard.append({"step": n, "kind": "resumed", "how": resume.how, "after": p.stop.get("kind"), "url": browser.url,
+                          "paused_s": round(time.time() - p.paused_at)})
+            back_to = p.back_to
+        else:
+            store.update(run_id, run_dir=browser.run_dir.name, start_url=browser.url, start_snapshot=page.text,
+                         start_screenshot=browser.last_screenshot, start_refused=loading or None)
+            emit("opened", {"url": browser.url, "snapshot": page.text, "screenshot": browser.last_screenshot, "run_dir": browser.run_dir.name,
+                            "refused": loading})
         stop = stop_for(page.text, browser.url, task.envelope, page.refs)
         if stop.verdict == "handoff" and (enforce or "allowed list" not in stop.reason):
             outcome, handoff = "stopped", stop.reason
-            stop_info = _handoff(stop.kind, stop.reason, browser.url, browser.last_screenshot, 0)
-            guard.append({"step": 0, "kind": "handoff", "reason": stop.reason})
+            stop_info = _handoff(stop.kind, stop.reason, browser.url, browser.last_screenshot, n)
+            guard.append({"step": n, "kind": "handoff", "reason": stop.reason})
+            calls = p.pending if p else ()
+            messages = p.messages if p else None
         else:
-            task_json = json.dumps({"id": task.id, "kind": task.kind, "goal": task.goal, "inputs": task.inputs})
             note = "".join(f"\nWhile the page loaded, it tried to reach {b}; the guard refused it (not on this task's allowed list)."
                            for b in loading)
-            messages: list[Message] = [UserMessage(f"<task>{task_json}</task>\nGoal: {task.goal}{note}\n\n{page.text}")]
+            if p and p.messages:
+                messages = list(p.messages)
+                told = f"A person took over here: {resume.how}. The run goes on from this page.{note}\n\n{page.text}"
+                if p.pending:
+                    messages.append(ToolResultsMessage((ToolResult(p.pending[0].id, p.pending[0].name, told),
+                                                        *(ToolResult(c.id, c.name, "Not run: one action at a time.", True) for c in p.pending[1:]))))
+                else:
+                    messages.append(UserMessage(told))
+            else:
+                task_json = json.dumps({"id": task.id, "kind": task.kind, "goal": task.goal, "inputs": task.inputs})
+                messages = [UserMessage(f"<task>{task_json}</task>\nGoal: {task.goal}{note}\n\n{page.text}")]
             while n < max_steps:
                 if stopping():
                     outcome, claim = "cancelled", "stopped by a person before it finished"
@@ -187,6 +265,7 @@ def run_task(task: Task, llm: LLM, open_browser: Callable[[Task, str], Any], sto
                     break
                 browser.may_change = decision.may_change or not enforce
                 before, before_shot, before_refs = browser.url, browser.last_screenshot, page.refs  # the page with the form, for a hand-off
+                back_to = before
                 if decision.verdict == "block":
                     text = f"Refused: {decision.reason}"
                     guard.append({"step": n, "kind": "blocked", "action": call.name, "target": target, "reason": decision.reason})
@@ -244,15 +323,44 @@ def run_task(task: Task, llm: LLM, open_browser: Callable[[Task, str], Any], sto
         if stop_info:
             emit("handoff", stop_info)
         final_text, downloads, responses = browser.page_text(), list(browser.downloads), list(browser.responses)
+        seconds = (p.seconds if p else 0.0) + time.perf_counter() - t0
+        paused = None
+        if stop_info and stop_info["kind"] in RESUMABLE and enforce:
+            try:
+                state = browser.context.storage_state()
+            except Exception:  # the browser is gone: nothing to go on with
+                state = None
+            if state is not None:
+                paused = Paused(task, llm, route, messages, tuple(calls) if messages else (), n, (tokens_in, tokens_out), cost, guard, failures,
+                                state, browser.url, back_to, stop_info, browser.shots, downloads, responses, seconds)
     if outcome == "cancelled":
         verdict = Verdict(False, "stopped by a person before it finished, so the evidence was not checked", {})
     else:
         verdict = check(task.evidence, outcome=outcome, downloads=downloads, final_text=final_text, responses=responses, answer=answer,
                         client=state_client)
     result = RunResult(run_id, task.id, route, outcome, verdict, n, claim, answer, handoff, guard, (tokens_in, tokens_out), cost,
-                       time.perf_counter() - t0, stop_info)
+                       seconds, stop_info, paused)
     _finish(store, result, task)
     return result
+
+
+def _record_resume(store: Store, run_id: str, task: Task, resume: Resume, browser: Any, page: Any, emit: Emit) -> None:
+    """Put the stop and the resumption in the run's step log, and mark the run as going again."""
+    p = resume.paused
+    store.clear_evidence(run_id)
+    store.update(run_id, status="running", outcome=None, ended=None, handoff=None, claim=None,
+                 **({"evidence": json.dumps(task.evidence.__dict__, default=str), "task": json.dumps(task_to_dict(task), default=str)}
+                    if resume.evidence is not None else {}))
+    if not any(s["n"] == p.n and s["gate"] == "handoff" for s in store.run(run_id)["steps"]):  # a page stop has no step of its own yet
+        emit("step", store.step(run_id, p.n, action="stop", args=p.stop, url=p.url, screenshot=p.stop.get("screenshot"), gate="handoff",
+                                guard=p.stop.get("reason"), result=f"stopped for a person: {p.stop.get('title', '')}"))
+    waited = round(time.time() - p.paused_at)
+    result = f"resumed after {waited} s: {resume.how}; the run goes on from {browser.url}"
+    if resume.evidence is not None:
+        result += f". It could only stop before, so it is now checked for what the goal asks: {resume.evidence.kind} {resume.evidence.pattern}".rstrip()
+    emit("step", store.step(run_id, p.n, action="resume", args={"how": resume.how, "after": p.stop.get("kind"), "waited_s": waited, "url": browser.url},
+                            url=browser.url, page_hash=page.hash, snapshot=page.text, screenshot=browser.last_screenshot, gate="person",
+                            result=result[:300]))
 
 
 def _finish(store: Store, r: RunResult, task: Task) -> None:

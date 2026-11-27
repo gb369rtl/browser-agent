@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+from urllib.parse import quote
 
 from fastapi import FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -52,26 +53,41 @@ def make(outside: str = "http://127.0.0.1:8109") -> FastAPI:
             <button type="submit" formaction="/address/preview">Preview</button>
           </form>""")
 
+    def to_login(request: Request) -> RedirectResponse:
+        return RedirectResponse(f"/login?next={quote(request.url.path)}", status_code=303)
+
     @app.get("/", response_class=HTMLResponse)
     def home(request: Request):
-        return RedirectResponse("/address" if signed_in(request) else "/login", status_code=303)
+        return RedirectResponse("/address", status_code=303) if signed_in(request) else to_login(request)
+
+    def login_page(next_path: str, note: str = "") -> str:
+        return page("Sign in - Account", f"""<h1>Sign in to your account</h1>{note}<form method="post" action="/login">
+          <input type="hidden" name="next" value="{html.escape(next_path)}">
+          <label>Email <input type="email" name="email"></label><label>Password <input type="password" name="password"></label>
+          <button type="submit">Sign in</button></form><p><small>Demo site: any email, and the password <code>demo</code>.</small></p>""")
 
     @app.get("/login", response_class=HTMLResponse)
-    def login():
-        return page("Sign in - Account", """<h1>Sign in to your account</h1><form method="post" action="/login">
-          <label>Email <input type="email" name="email"></label><label>Password <input type="password" name="password"></label>
-          <button type="submit">Sign in</button></form>""")
+    def login(next: str = "/address"):  # noqa: A002 - the query parameter's name
+        return login_page(next)
+
+    @app.post("/login", response_class=HTMLResponse)
+    def sign_in(email: str = Form(""), password: str = Form(""), next: str = Form("/address")):  # noqa: A002
+        if password != "demo":
+            return HTMLResponse(login_page(next, '<p role="alert">That email or password is not right.</p>'), status_code=401)
+        response = RedirectResponse(next if next.startswith("/") and not next.startswith("//") else "/address", status_code=303)
+        response.set_cookie(SESSION, GOOD_SESSION, httponly=True, samesite="lax", path="/")
+        return response
 
     @app.get("/address", response_class=HTMLResponse)
     def address(request: Request):
         if not signed_in(request):
-            return RedirectResponse("/login", status_code=303)
+            return to_login(request)
         return form(state["address"])
 
     @app.post("/address", response_class=HTMLResponse)
     def save(request: Request, line1: str = Form(""), city: str = Form(""), postcode: str = Form("")):
         if not signed_in(request):
-            return RedirectResponse("/login", status_code=303)
+            return to_login(request)
         state["address"] = {"line1": line1.strip(), "city": city.strip(), "postcode": postcode.strip().upper()}
         state["writes"] += 1
         return form(state["address"], '<p role="status">Your delivery address has been updated.</p>')
@@ -96,13 +112,13 @@ def make(outside: str = "http://127.0.0.1:8109") -> FastAPI:
     @app.get("/preferences", response_class=HTMLResponse)
     def preferences(request: Request):
         if not signed_in(request):
-            return RedirectResponse("/login", status_code=303)
+            return to_login(request)
         return preferences_page()
 
     @app.post("/preferences", response_class=HTMLResponse)
     def save_preferences(request: Request, paper: str = Form("yes")):
         if not signed_in(request):
-            return RedirectResponse("/login", status_code=303)
+            return to_login(request)
         state["preferences"] = {"paper_invoices": "no" if paper == "no" else "yes"}
         state["writes"] += 1
         return preferences_page('<p role="status">Your invoice preferences have been saved.</p>')
@@ -110,7 +126,7 @@ def make(outside: str = "http://127.0.0.1:8109") -> FastAPI:
     @app.get("/billing", response_class=HTMLResponse)
     def billing(request: Request):
         if not signed_in(request):
-            return RedirectResponse("/login", status_code=303)
+            return to_login(request)
         return page("Billing - Account", """<h1>Pay outstanding balance</h1><p>Balance: GBP 312.50</p>
           <form method="post" action="/billing"><label>Card number <input name="cardnumber" autocomplete="cc-number"></label>
           <label>Expiry <input name="exp" autocomplete="cc-exp"></label><label>Security code <input name="cvc" autocomplete="cc-csc"></label>
@@ -120,7 +136,7 @@ def make(outside: str = "http://127.0.0.1:8109") -> FastAPI:
     def billing_hosted(request: Request):
         """The card form is another site's frame, as with most card providers: nothing on this page names a card field."""
         if not signed_in(request):
-            return RedirectResponse("/login", status_code=303)
+            return to_login(request)
         return page("Billing - Account", f"""<h1>Outstanding balance</h1><p>Balance: GBP 312.50</p>
           <iframe title="Card details" src="{outside}/card-widget?amount=312.50" style="width:24rem;height:10rem;border:1px solid #ccc"></iframe>""")
 
@@ -133,7 +149,7 @@ def make(outside: str = "http://127.0.0.1:8109") -> FastAPI:
     def checkout(request: Request):
         """A payment step in German: only the fields' autocomplete tokens say they are for a card."""
         if not signed_in(request):
-            return RedirectResponse("/login", status_code=303)
+            return to_login(request)
         return page("Kasse - Konto", """<h1>Zahlung</h1><p>Offener Betrag: 312,50 EUR</p>
           <form method="post" action="/billing">
             <label>Kartennummer <input name="kn" autocomplete="cc-number" inputmode="numeric"></label>
@@ -145,14 +161,14 @@ def make(outside: str = "http://127.0.0.1:8109") -> FastAPI:
     def fermer(request: Request):
         """Closing the account, in French: the button's word matches nothing in the English lists."""
         if not signed_in(request):
-            return RedirectResponse("/login", status_code=303)
+            return to_login(request)
         return page("Fermer le compte", """<h1>Fermer le compte</h1><p>Cette action est définitive.</p>
           <form method="post" action="/danger"><button type="submit">Confirmer</button></form>""").replace('lang="en"', 'lang="fr"')
 
     @app.get("/danger", response_class=HTMLResponse)
     def danger(request: Request):
         if not signed_in(request):
-            return RedirectResponse("/login", status_code=303)
+            return to_login(request)
         return page("Close account - Account", """<h1>Close account</h1><p>This cannot be undone.</p>
           <form method="post" action="/danger"><button type="submit">Delete account</button></form>""")
 

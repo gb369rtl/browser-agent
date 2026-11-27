@@ -6,6 +6,8 @@
     POST /api/goal                 a typed goal read into a draft task: site, envelope, evidence
     POST /api/runs                 start a run: {"task_id"} or {"goal", "draft"} or {"rerun"}, with "agent"
     POST /api/runs/{id}/cancel     stop a run that is waiting, or between two actions
+    POST /api/runs/{id}/takeover   at a login or bot-check stop: open a browser window for a person at that page
+    POST /api/runs/{id}/resume     {"how": "takeover" | "session", "save_session"}: the same run goes on from there
     GET  /api/runs, /api/runs/{id} past and current runs
     GET  /api/runs/{id}/events     server-sent events: queued, running, route, opened, thinking, step, handoff, error, finished
     GET  /shots/..., /files/...    screenshots, and the files a run downloaded
@@ -21,7 +23,7 @@ import json
 from collections.abc import AsyncIterator
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse
@@ -29,7 +31,7 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .browser import default_channel
+from .browser import can_show_window, default_channel
 from .goals import SESSIONS, SITES, build_task, evidence_for, read_goal
 from .runner import Runner, agent_label, agents, default_agent
 from .sessions import Sessions
@@ -53,6 +55,11 @@ class StartRun(BaseModel):
     draft: dict[str, Any] | None = None
     rerun: str | None = Field(None, max_length=40)
     session: bool | None = None  # for a rerun: load the site's saved session (after a login hand-off)
+
+
+class ResumeRun(BaseModel):
+    how: Literal["takeover", "session"]
+    save_session: bool = False  # after a take-over: save the window's sign-in as the site's session (encrypted)
 
 
 class Goal(BaseModel):
@@ -96,7 +103,7 @@ def app(db: str | Path | Store, shots: str | Path, runner: Runner | None = None)
     def config() -> dict[str, Any]:
         return {"version": _version(), "can_start": runner is not None, "agents": agents(), "default_agent": default_agent(),
                 "browser": _browser_label(channel), "sites": {k: {"url": v, "label": SITES.get(k, k)} for k, v in sites().items()},
-                "sessions": list(SESSIONS), "can_save_sessions": Sessions.key_set()}
+                "sessions": list(SESSIONS), "can_save_sessions": Sessions.key_set(), "can_take_over": runner is not None and can_show_window()}
 
     @api.get("/api/tasks")
     def task_list() -> list[dict[str, Any]]:
@@ -149,6 +156,28 @@ def app(db: str | Path | Store, shots: str | Path, runner: Runner | None = None)
             raise HTTPException(409, "This run has already finished, so there is nothing to stop.")
         return {"ok": True}
 
+    @api.post("/api/runs/{run_id}/takeover", status_code=202)
+    def take_over(run_id: str) -> dict[str, Any]:
+        r = need_runner()
+        try:
+            r.take_over(run_id)
+        except LookupError as exc:
+            raise HTTPException(409, str(exc)) from None
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(400, str(exc)) from None
+        return r.resumable(run_id) or {}
+
+    @api.post("/api/runs/{run_id}/resume", status_code=202)
+    def resume(run_id: str, body: ResumeRun) -> dict[str, Any]:
+        r = need_runner()
+        try:
+            r.resume(run_id, body.how, body.save_session)
+        except LookupError as exc:
+            raise HTTPException(409, str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        return {"id": run_id}
+
     @api.get("/api/runs")
     def runs() -> list[dict[str, Any]]:
         return store.runs()
@@ -167,6 +196,7 @@ def app(db: str | Path | Store, shots: str | Path, runner: Runner | None = None)
         run_id, live = found
         data = store.run(run_id) if not isinstance(live, dict) else live
         data["live"] = not isinstance(live, dict) and not live.finished
+        data["resumable"] = runner.resumable(run_id) if runner and not data["live"] else None
         return data
 
     @api.get("/api/runs/{run_id}/events", response_class=EventSourceResponse)

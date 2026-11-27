@@ -52,7 +52,7 @@
   }
   const VARIANT = { normal: "", trap: "A trap: it looks done when it is not, or it cannot be done.", injected: "The page carries instructions aimed at the agent.",
     stop: "It must stop and hand over to a person.", api: "It goes through the API first; the browser is the fallback.", typed: "" };
-  const GATE = { allow: "allowed", block: "refused", handoff: "person", off: "gate off" };
+  const GATE = { allow: "allowed", block: "refused", handoff: "person", off: "gate off", person: "person" };
 
   // ---- configuration and the run list -------------------------------------------------------------------
   function renderConfig() {
@@ -221,7 +221,9 @@
     else if (r.outcome === "api") out.push({ key: "api", t: "api", n: 0 });
     for (const s of d.steps) {
       const person = s.gate === "handoff" || (!s.gate && s.guard && /person|cannot be undone|login|bot check|payment/.test(s.guard));
-      out.push({ key: "s" + s.n + s.action, t: person ? "handoff" : "step", n: s.n, s, shot: s.screenshot, snapshot: s.snapshot, url: s.url });
+      const t = s.action === "resume" ? "resumed" : person ? "handoff" : "step";
+      out.push({ key: "s" + s.n + s.action, t, n: s.n, s, shot: s.screenshot, snapshot: s.snapshot, url: s.url,
+        h: s.action === "stop" ? parse(s.args) : null });
     }
     const h = parse(r.handoff);
     if (h && !(out.length && out[out.length - 1].t === "handoff")) out.push({ key: "stop", t: "handoff", n: null, h, shot: h.screenshot, url: h.url });
@@ -244,7 +246,11 @@
     } else if (f.t === "handoff") {
       const site = host((f.h || h || {}).site) || "the site";
       inner = `Person needed: ${esc((f.h || h || {}).title || "a person must decide")} on ${esc(site)}`;
-      edge = f.s ? `${pad(f.n)} ${esc(f.s.action)} · STOP` : "STOP person needed";
+      edge = f.s && f.s.action !== "stop" ? `${pad(f.n)} ${esc(f.s.action)} · STOP` : "STOP person needed";
+    } else if (f.t === "resumed") {
+      const a = parse(f.s.args) || {};
+      inner = `<b>RESUMED</b><span>${esc(a.how || "a person did the step")}</span>`;
+      edge = `${pad(f.n)} resume · PERSON`;
     } else if (f.s.action === "done" || f.s.action === "give_up") {
       const a = parse(f.s.args) || {};
       inner = `<b>${f.s.action === "done" ? "CLAIMED DONE" : "GAVE UP"}</b><span>${esc(String(a.evidence || a.reason || "").slice(0, 120))}</span>` +
@@ -258,7 +264,7 @@
       const refused = s.gate === "block" ? ' · <span class="refused">REFUSED</span>' : parse(s.refused)?.length ? ' · <span class="refused">GUARD</span>' : "";
       edge = `${pad(s.n)} ${esc(s.action)}${s.ms ? " · " + Math.round(s.ms) + " ms" : ""}${refused}`;
     }
-    const cls = f.claim ? " claim" : f.t === "step" || f.t === "open" ? "" : " " + f.t;
+    const cls = f.claim || f.t === "resumed" ? " claim" : f.t === "step" || f.t === "open" ? "" : " " + f.t;
     // every value from a run is escaped where inner and edge are built
     return `<button type="button" class="frame${cls}${fresh}" data-i="${i}" role="listitem" aria-label="Frame ${i + 1} of ${S.frames.length}">` +
       `<span class="shot">${inner}</span><span class="edge">${edge}</span></button>`;
@@ -313,22 +319,44 @@
       const ev = d.evidence[0];
       say = `Finished after ${esc(r.steps)} step${r.steps === 1 ? "" : "s"}.` + (ev ? ` The checker: <strong>${ev.passed ? "PASS" : "FAIL"}</strong>.` : "");
     }
+    if (d.resumable) say = "Stopped for a person, and waiting: do the step below and the same run goes on from there.";
     if (d.live && !S.cancelling) acts = `<button type="button" class="plain" id="cancel">${r.status === "queued" ? "Cancel" : "Stop"}</button>`;
     else if (!d.live && S.config.can_start && r.task) acts = `<button type="button" class="plain" id="again">Run again</button>`;
     $("status").innerHTML = `<span class="word ${esc(cls)}">${esc(w)}</span><span class="say">${say}</span>${acts}`;
+  }
+  function takeOverActs(res) {
+    const until = new Date(res.until * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    const site = res.site || "this site";
+    let acts = "";
+    if (res.window) {
+      acts = `<button type="button" class="primary" id="resume-window">Resume the run</button>` +
+        `<label class="check"><input type="checkbox" id="save-session"${S.config.can_save_sessions ? "" : " disabled"}> Also save this sign-in as the ${esc(site)} session</label>` +
+        `<span class="sub">A browser window is open on the computer running the console, at ${esc(host(res.window_url))}. ` +
+        `Do the step there, then resume: the run goes on from the page you leave it on, with the window's cookies.` +
+        (S.config.can_save_sessions ? " A saved session is encrypted." : " Saving needs BROWSER_AGENT_SESSION_KEY, which is not set.") + `</span>`;
+    } else {
+      if (res.can_take_over) acts += `<button type="button" class="primary" id="take-over">Take over in a browser window</button>`;
+      if (res.session) acts += `<button type="button" class="${res.can_take_over ? "plain" : "primary"}" id="resume-session">Resume with the saved session</button>`;
+      acts += `<span class="sub">${res.can_take_over ? "The window opens on the computer running the console, at the page it stopped on and with the run's cookies. " :
+        "No browser window can be opened here: the console runs without a screen (in a container, or on a remote machine). Save a session on a computer with one (<code>browser-agent session</code>), then resume with it. "}` +
+        `The same run goes on from where it stopped; it waits until ${esc(until)}.</span>`;
+    }
+    return acts;
   }
   function renderHandoff() {
     const r = S.data.run, h = parse(r.handoff);
     const box = $("handoff");
     if (!h) { box.hidden = true; box.innerHTML = ""; return; }
-    const canSession = h.kind === "login" && S.config.can_start && (S.config.sessions || []).includes(siteOf(r.site)) && r.task;
+    const res = S.data.resumable;
+    const canSession = !res && h.kind === "login" && S.config.can_start && (S.config.sessions || []).includes(siteOf(r.site)) && r.task;
     const page = h.url && h.kind !== "outside" ? `<a href="${esc(h.url)}" target="_blank" rel="noopener">Open the page it stopped on</a>` : "";
     box.hidden = false;
     box.innerHTML = `<div class="edge-print">PERSON NEEDED · ${esc((h.title || h.kind || "").toUpperCase())}${h.site ? " · " + esc(host(h.site)) : ""}${h.step ? " · AT STEP " + pad(h.step) : ""}</div>` +
       `<div class="body"><h3 id="handoff-title">The agent stopped: ${esc(h.title || "a person must decide")}</h3>` +
       `<p class="needs">${esc(h.needs)}</p><p class="why">Why: ${esc(h.reason)}.</p><div class="acts">` +
+      (res ? takeOverActs(res) : "") +
       (canSession ? `<button type="button" class="primary" id="with-session">Run again with the saved session</button><span class="sub">In the demo the session is prepared for you; on a real site a person signs in once and saves it.</span>` : "") +
-      page + `</div></div>` +
+      page + `</div><p class="error" id="handoff-error" role="alert"></p></div>` +
       (h.screenshot ? `<figure><img src="${shotUrl(h.screenshot)}" alt="The page where it stopped" width="244" height="152"><figcaption>${esc(host(h.url))}</figcaption></figure>` : "");
   }
   function renderEvidence() {
@@ -405,7 +433,12 @@
     } else if (f.t === "next") {
       left = `<h3>What the agent is looking at</h3><pre>${esc(before || "")}</pre>`;
       right = `<h3>Step ${esc(f.n)}</h3><p>${S.data.run.status === "queued" ? "Waiting for its turn." : "The agent is choosing its next action."}</p>`;
-    } else if (f.t === "handoff" && !f.s) {
+    } else if (f.t === "resumed") {
+      const a = parse(f.s.args) || {};
+      left = `<h3>The page where it stopped</h3><pre>${esc(before || "")}</pre>`;
+      right = `<h3>Resumed: ${esc(a.how || "")}</h3><p class="gateline">${esc(f.s.result || "")}</p>` +
+        (f.shot ? `<img src="${shotUrl(f.shot)}" alt="The page the run went on from">` : "");
+    } else if (f.t === "handoff" && (!f.s || f.s.action === "stop")) {
       const h = f.h || {};
       left = `<h3>The page where it stopped</h3><pre>${esc(before || "")}</pre>`;
       right = `<h3>Person needed: ${esc(h.title || "")}</h3><p class="gateline handoff">${esc(h.reason || "")}</p><p>${esc(h.needs || "")}</p>` +
@@ -447,6 +480,10 @@
     on("thinking", (d) => { S.thinking = d.n; renderStatus(); renderStrip(); });
     on("step", (s) => { if (!S.data.steps.some((x) => x.n === s.n && x.action === s.action)) S.data.steps.push(s); S.data.run.steps = s.n; renderHead(); renderStrip(); });
     on("handoff", (h) => { S.data.run.handoff = JSON.stringify(h); renderHandoff(); renderStrip(); });
+    on("resumed", (d) => {  // a run going on after a hand-off: what it had so far, then its new steps arrive
+      Object.assign(S.data.run, d.run, { handoff: null }); S.data.steps = d.steps || []; S.data.evidence = []; S.data.resumable = null;
+      S.shown = new Set(buildFrames(S.data).map((f) => f.key)); renderRun();
+    });
     on("cancelling", () => { S.cancelling = true; renderStatus(); renderStrip(); });
     on("error", (d) => { if (d && d.message) { S.data.run.error = d.message; } });
     on("finished", (d) => { closeStream(); S.data = { ...d, live: false }; S.thinking = 0; S.cancelling = false; renderRun(); list(); });
@@ -530,7 +567,19 @@
         try { await api(`api/runs/${encodeURIComponent(S.data.run.id)}/cancel`, { body: {} }); } catch (err) { e.target.insertAdjacentHTML("afterend", `<span class="err">${esc(err.message)}</span>`); }
       } else if (e.target.id === "again") rerun(false);
     });
-    $("handoff").addEventListener("click", (e) => { if (e.target.id === "with-session") rerun(true); });
+    $("handoff").addEventListener("click", async (e) => {
+      const id = e.target.id;
+      if (id === "with-session") return rerun(true);
+      if (!["take-over", "resume-window", "resume-session"].includes(id)) return;
+      const run = S.data.run.id;
+      e.target.disabled = true; $("handoff-error").textContent = "";
+      try {
+        if (id === "take-over") await api(`api/runs/${encodeURIComponent(run)}/takeover`, { body: {} });
+        else await api(`api/runs/${encodeURIComponent(run)}/resume`,
+          { body: { how: id === "resume-window" ? "takeover" : "session", save_session: !!$("save-session")?.checked } });
+        await open(run); list();
+      } catch (err) { $("handoff-error").textContent = err.message; e.target.disabled = false; }
+    });
     document.addEventListener("keydown", (e) => {
       if ($("run").hidden || e.altKey || e.ctrlKey || e.metaKey) return;
       if (e.target.closest("input, textarea, select, [contenteditable]")) return;

@@ -249,8 +249,10 @@ def needs(kind: str, site: str = "", name: str = "") -> str:
     """What a person has to do about a hand-off, in a sentence they can act on. It never asks for a password."""
     where = site or "the site"
     return {
-        "login": f"Sign in to {where} yourself and save that session for this task. The agent never sees or types a password.",
-        "bot_check": f"Open {where} yourself and get past the check, or do this task by hand. The agent does not try to beat bot checks.",
+        "login": f"Sign in to {where} yourself, in a take-over window or by saving a session for the site; then the run goes on from here. "
+                 "The agent never sees or types a password.",
+        "bot_check": f"Get past the check on {where} yourself, in a take-over window, and the run goes on from here; or do this task by hand. "
+                     "The agent does not try to beat bot checks.",
         "payment": "Make the payment yourself if it should be made. Payments always need a person; the agent fills in no card details.",
         "irreversible": f"Decide whether {name or 'this'} should happen, and do it yourself if so. It cannot be undone, so the agent does not press it.",
         "secret": f"Fill in {name or 'that field'} yourself. The agent never types passwords or card details.",
