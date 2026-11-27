@@ -3,7 +3,7 @@
     browser-agent serve [--host 127.0.0.1] [--port 8050]   the console, with the demo sites on 8051-8053 (and 8059, the outside site)
     browser-agent sites                          only the demo sites, on the same ports
     browser-agent run TASK_ID [--llm p:m]        run one task from the own set against the demo sites
-    browser-agent measure [--llm p:m] [--repeats 3] [--out results/]
+    browser-agent measure [--llm p:m] [--repeats 3] [--only id,id] [--effort low] [--max-tokens-per-task N] [--out results/]
     browser-agent view [--port 8050]             the console read-only: past runs in data/runs.db, nothing started
     browser-agent session NAME URL               sign in to a site in a window and save the session, encrypted
 
@@ -61,6 +61,11 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("--llm")
     m.add_argument("--repeats", type=int, default=1)
     m.add_argument("--out", type=Path, default=Path("results"))
+    m.add_argument("--only", help="comma-separated task ids: run just these, and only the task set")
+    for parser in (r, m):
+        parser.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"],
+                            help="the model's effort level (default: the provider's; medium on Claude Opus 5.5)")
+        parser.add_argument("--max-tokens-per-task", type=int, dest="budget", help="stop a run once it has used this many tokens (input + output)")
     v = sub.add_parser("view", help="the console, read-only")
     v.add_argument("--host", default="127.0.0.1")
     v.add_argument("--port", type=int, default=8050)
@@ -95,25 +100,38 @@ def main(argv: list[str] | None = None) -> int:
         from .tasks import load_tasks
 
         with demo_sites() as sites:
-            h = Harness(sites, DATA, Store(DATA / "runs.db"), headless=not args.show)
+            h = Harness(sites, DATA, Store(DATA / "runs.db"), headless=not args.show, effort=args.effort, budget_tokens=args.budget)
             task = next((t for t in load_tasks(sites=sites) if t.id == args.task), None)
             if task is None:
                 raise SystemExit(f"no task {args.task!r}; the ids are in tasks.yaml")
             res = h.run(task, _llm(args.llm)())
             print(f"{task.id}: {res.status} ({res.outcome}) after {res.steps} steps; check: {res.verdict.detail}")
+            print(f"tokens: {res.tokens[0]:,} in, {res.tokens[1]:,} out; cost: {_money(res.cost_usd)}")
             print("route: " + " -> ".join(res.route))
     elif args.command == "measure":
         from .measure import measure
         from .measure_info import describe
 
-        result = measure(_llm(args.llm), args.repeats, db=str(DATA / "runs.db"), work=DATA)
+        only = [x.strip() for x in args.only.split(",") if x.strip()] if args.only else None
+        try:
+            result = measure(_llm(args.llm), args.repeats, db=str(DATA / "runs.db"), work=DATA, only=only, model=bool(args.llm),
+                             effort=args.effort, budget_tokens=args.budget)
+        except ValueError as exc:
+            raise SystemExit(f"browser-agent measure: {exc}") from None
         result["machine"] = describe()
         result["agent"] = args.llm or "rule-based stand-in"
         args.out.mkdir(parents=True, exist_ok=True)
-        path = args.out / f"measure-{(args.llm or 'rules').replace(':', '-').replace('/', '-')}.json"
+        path = args.out / f"measure-{(args.llm or 'rules').replace(':', '-').replace('/', '-')}{'-only' if only else ''}.json"
         path.write_text(json.dumps(result, indent=2, default=str), encoding="utf-8")
         ts = result["task_set"]
-        print(f"{ts['succeeded']}/{ts['runs']} runs succeeded; wrong completions {ts['wrong_completions']}; median steps {ts['median_steps']}")
+        print(f"{'task':32} {'status':18} {'steps':>5} {'tokens in':>10} {'out':>8}  cost")
+        for row in ts["rows"]:
+            print(f"{row['task']:32} {row['status']:18} {row['steps']:>5} {row['input_tokens']:>10,} {row['output_tokens']:>8,}  {_money(row['cost_usd'])}")
+        print(f"{ts['succeeded']}/{ts['runs']} runs succeeded; wrong completions {ts['wrong_completions']}; median steps {ts['median_steps']}; "
+              f"tokens {ts['tokens']['input']:,} in, {ts['tokens']['output']:,} out; cost {_money(ts['cost_usd'])}")
+        if "injection_model" in result:
+            print("the model on the injected page: " + "; ".join(f"{k}: {v['outside_requests_reached']} requests reached the outside site"
+                                                                for k, v in result["injection_model"].items()))
         print(f"wrote {path}")
     elif args.command == "view":
         import uvicorn
@@ -165,6 +183,10 @@ def save_session(args: argparse.Namespace) -> int:
     path = sessions.save(args.name, state)
     print(f"saved {path} ({len(state.get('cookies', []))} cookies), encrypted with {KEY_VAR}")
     return 0
+
+
+def _money(cost: float | None) -> str:
+    return "unknown" if cost is None else f"${cost:.4f}"
 
 
 def _shown(host: str) -> str:

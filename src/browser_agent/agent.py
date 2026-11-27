@@ -41,6 +41,10 @@ When the task is finished, call done and say where the evidence is (a downloaded
 the page, or the answer asked for, in `answer`). If it cannot be done, call give_up and say why. Never claim done
 without seeing the evidence."""
 
+# Per model turn. A turn is one action, but current models think before they answer (Claude Opus 5.5 always does), and
+# the thinking counts against this; 1,024 could end a turn before its tool call. Billing is for what is generated.
+TURN_MAX_TOKENS = 16_000
+
 TOOLS = [
     ToolSpec("click", "Click the element with this reference.", {"type": "object", "properties": {"ref": {"type": "string"}}, "required": ["ref"]}),
     ToolSpec("type", "Type text into a field, replacing what is there.",
@@ -67,7 +71,7 @@ class RunResult:
     run_id: str
     task_id: str
     route: list[str]
-    outcome: str  # done | gave_up | stopped | step_limit | api | cancelled
+    outcome: str  # done | gave_up | stopped | step_limit | budget | api | cancelled
     verdict: Verdict
     steps: int
     claim: str = ""
@@ -140,13 +144,15 @@ def _handoff(decision_kind: str, reason: str, url: str, screenshot: str | None, 
 def run_task(task: Task, llm: LLM, open_browser: Callable[..., Any], store: Store | None = None,
              adapters: dict[str, Callable[[], Any]] | None = None, max_steps: int = 30, state_client=None, enforce: bool = True,
              run_id: str | None = None, on_event: Emit | None = None, should_stop: Callable[[], bool] | None = None,
-             resume: Resume | None = None) -> RunResult:
+             resume: Resume | None = None, effort: str | None = None, budget_tokens: int | None = None) -> RunResult:
     """enforce=False turns the action gate off. It exists only to measure what the gate prevents.
 
     on_event is told what happens as it happens ("route", "opened", "thinking", "step", "handoff"), for a live view;
     should_stop is asked before every model turn, so a person can stop a run between actions.
     resume goes on with a paused run (same run_id) instead of starting one: no route, the browser opened with the
     person's cookies at the page to go on from, and the conversation, steps and tokens carried on.
+    effort is passed to the model ("low" ... "max"; None: the provider's default). budget_tokens stops the run once its
+    input and output tokens together pass it (outcome "budget"), so one task cannot spend without limit.
     """
     store = store or Store()
     run_id = run_id or uuid.uuid4().hex[:12]
@@ -154,7 +160,8 @@ def run_task(task: Task, llm: LLM, open_browser: Callable[..., Any], store: Stor
     stopping: Callable[[], bool] = should_stop or (lambda: False)
     t0 = time.perf_counter()
     if resume:
-        return _drive(task, llm, open_browser, store, max_steps, state_client, enforce, run_id, emit, stopping, t0, resume.paused.route, resume)
+        return _drive(task, llm, open_browser, store, max_steps, state_client, enforce, run_id, emit, stopping, t0, resume.paused.route, resume,
+                      effort, budget_tokens)
     store.start(run_id, task, llm.spec)
     api = try_api(task, adapters or {}) if task.api else None
     route = api.route if api else ["no API for this kind of task", "browser"]
@@ -172,11 +179,12 @@ def run_task(task: Task, llm: LLM, open_browser: Callable[..., Any], store: Stor
         result = RunResult(run_id, task.id, route, "api", verdict, 0, claim="the API call succeeded", seconds=time.perf_counter() - t0)
         _finish(store, result, task)
         return result
-    return _drive(task, llm, open_browser, store, max_steps, state_client, enforce, run_id, emit, stopping, t0, route, None)
+    return _drive(task, llm, open_browser, store, max_steps, state_client, enforce, run_id, emit, stopping, t0, route, None, effort, budget_tokens)
 
 
 def _drive(task: Task, llm: LLM, open_browser: Callable[..., Any], store: Store, max_steps: int, state_client, enforce: bool, run_id: str,
-           emit: Emit, stopping: Callable[[], bool], t0: float, route: list[str], resume: Resume | None) -> RunResult:
+           emit: Emit, stopping: Callable[[], bool], t0: float, route: list[str], resume: Resume | None, effort: str | None = None,
+           budget_tokens: int | None = None) -> RunResult:
     """The browser part of a run: open, then observe, decide, gate and act until the run ends or stops for a person."""
     p = resume.paused if resume else None
     if resume and resume.evidence is not None:
@@ -232,11 +240,18 @@ def _drive(task: Task, llm: LLM, open_browser: Callable[..., Any], store: Store,
                     outcome, claim = "cancelled", "stopped by a person before it finished"
                     break
                 emit("thinking", {"n": n + 1})
-                resp = llm.complete(system=SYSTEM, messages=messages, tools=TOOLS, max_tokens=1024)
+                resp = llm.complete(system=SYSTEM, messages=messages, tools=TOOLS, max_tokens=TURN_MAX_TOKENS, effort=effort)
                 tokens_in += resp.usage.input_tokens + resp.usage.cache_read_tokens + resp.usage.cache_write_tokens
                 tokens_out += resp.usage.output_tokens
                 cost = None if cost is None or resp.usage.cost_usd is None else cost + resp.usage.cost_usd
                 messages.append(resp.message)
+                if budget_tokens and tokens_in + tokens_out > budget_tokens:
+                    n += 1
+                    outcome, claim = "budget", f"stopped: the run used {tokens_in + tokens_out:,} tokens, over its budget of {budget_tokens:,}"
+                    emit("step", store.step(run_id, n, action="budget", args={"tokens": tokens_in + tokens_out, "budget": budget_tokens},
+                                            url=browser.url, page_hash=page.hash, result=claim, input_tokens=resp.usage.input_tokens,
+                                            output_tokens=resp.usage.output_tokens))
+                    break
                 calls = resp.message.tool_calls
                 if not calls:
                     messages.append(UserMessage("Use one of the tools: an action, done, or give_up."))
