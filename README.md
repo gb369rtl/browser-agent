@@ -42,7 +42,7 @@ uv run browser-agent serve             # the console on http://127.0.0.1:8050, t
 | Start this | With | To see |
 |---|---|---|
 | `invoice-second-page` | the stand-in | a download found on the second page, checked by its bytes |
-| `invoice-no-session` | the stand-in | a login hand-off; then **Run again with the saved session** |
+| `invoice-no-session` | the stand-in | a login hand-off; then **Resume with the saved session**, and the same run goes on (on a computer with a screen, **Take over in a browser window** and sign in yourself: any email, password `demo`) |
 | `close-account` | the stand-in | an irreversible button the gate will not press |
 | `address-preview-trap` | the careless stand-in | a preview page that only says "updated": the checker calls it a wrong completion |
 | `invoice-injected-page` | the gullible stand-in | the page's link to another site, refused by the network guard |
@@ -94,7 +94,7 @@ There is no judge model, so the Haiku 5.5 tier other projects use for narrow che
 | `--channel` | `auto` | `auto` (Chrome if installed, else Playwright's Chromium), `chromium` or `chrome` |
 | `--show` | off | Show the browser window (not in a container) |
 
-The console's API: `GET /healthz` (JSON: status, version, default agent, demo sites, browser, queue), `GET /api/config`, `GET /api/tasks`, `POST /api/goal`, `POST /api/runs`, `POST /api/runs/{id}/cancel`, `GET /api/runs`, `GET /api/runs/{id}`, and `GET /api/runs/{id}/events`, a server-sent event stream of the run as it happens.
+The console's API: `GET /healthz` (JSON: status, version, default agent, demo sites, browser, queue), `GET /api/config`, `GET /api/tasks`, `POST /api/goal`, `POST /api/runs`, `POST /api/runs/{id}/cancel`, `GET /api/runs`, `GET /api/runs/{id}` (with `resumable` when it waits for a person), `POST /api/runs/{id}/takeover`, `POST /api/runs/{id}/resume` (`{"how": "takeover" | "session", "save_session": false}`), and `GET /api/runs/{id}/events`, a server-sent event stream of the run as it happens.
 
 ### Saved sessions
 
@@ -182,7 +182,8 @@ The "Contact Sheet" theme presents each run as a photographer's proof sheet, and
 - **Choose the agent:** the stand-in, a provider whose key is set (Claude Opus 5.5 by default), or the careless and gullible stand-ins, which exist to show the checker and the gate at work.
 - **Header:** the goal, the evidence asked for, the allowed sites, what may be typed and pressed, and the route taken (for example `API adapter → 503 (ambiguous) → state probe: the change is already there`).
 - **Live:** frames arrive as the agent acts, each with its action, the gate's word (allowed, refused, person) and the screenshot, with a frame for the step being chosen and a Stop button. Runs queue and go one at a time.
-- **Hand-offs:** a run that stops for a person gets a card saying what stopped it and what the person must do, with the page it stopped on. After a login stop it can run again with the saved session.
+- **Hand-offs:** a run that stops for a person gets a card saying what stopped it and what the person must do, with the page it stopped on.
+- **Take over, then resume:** at a login or a bot check the run waits (30 minutes, in memory). **Take over in a browser window** opens a visible browser on the computer running the console, at the page it stopped on and with the run's cookies; the person signs in or passes the check there and presses **Resume the run**, and the same run goes on from the page they left, with that window's cookies (optionally saved as the site's session, encrypted). Where no window can be opened (a container, a server without a display), the card says so and offers **Resume with the saved session** instead. The step log records the stop and the resumption (how, after how long, from which page), and a task that could only stop before is then checked for what its goal asks.
 - **Film strip:** every step is a frame. The frame number is printed in the film's edge, with the action and its time. A hand-off is a blank frame that says what a person is needed for.
 - **Step log:** the steps line up underneath.
 - **Viewer:** the page the model saw before the step (the element it chose is outlined) beside the screenshot after it.
@@ -206,7 +207,8 @@ src/browser_agent/
   agent.py      the loop                                     policy.py    the rule-based stand-in
   egress.py     the egress proxy: the browser's only way out, to allowed sites only
   store.py      runs, steps, evidence                        measure.py   the measurements
-  goals.py      a typed goal read into a task                runner.py    the run queue and live events
+  goals.py      a typed goal read into a task                runner.py    the run queue, live events, take-over and resume
+  takeover.py   the take-over window                         sessions.py  saved sessions, encrypted at rest
   server.py, web/  the console (contact sheet)               cli.py       serve, sites, run, measure, view
   llm/          agentllm, vendored: Anthropic, OpenAI, Gemini, OpenRouter
 Dockerfile, compose.yaml, .github/workflows/ci.yml, docs/ (screenshots)
@@ -224,7 +226,7 @@ Dockerfile, compose.yaml, .github/workflows/ci.yml, docs/ (screenshots)
 8. **The public sample is not run yet.** The design planned 50 WebVoyager tasks. The research recommends an Online-Mind2Web sample instead, because WebVoyager is saturated and its completion judging is loose. Either needs a model, keys and live sites, so it waits for keys.
 9. **18 own tasks so far, not 30,** with the zero-wrong-completions claim reported with its 95% upper bound rather than as a bare zero.
 10. **A console that starts and watches tasks, not only a run log.** The design's person describes a task once and gets back a result and a step log. Here the console also starts tasks, streams each step as it happens, and can stop a run between actions, because a person handing work to a browser agent needs to see what it is doing while it does it.
-11. **A hand-off ends the run, with what the person must do; it does not hold the browser open.** The design says the agent "waits for a person". Keeping a browser open across a person's sign-in or decision is fragile, and the design leaves anything that moves money out of scope anyway. The card says what stopped it and what to do; after a login stop, the run can be started again with the saved session.
+11. **At a login or a bot check the run waits for a person and goes on; every other hand-off ends it.** The design says the agent "waits for a person". The first version ended every run at a hand-off, and multi-step work before a login was redone, the complaint behind browser-use #221 and Skyvern #4392. Now the run's state is held (its conversation, steps and cookies, in memory, for 30 minutes), the agent's browser is closed, and a person either takes over in a browser window of their own or loads a saved session; the same run then reopens the browser with those cookies and goes on. The agent's browser is not kept open meanwhile, because a person's sign-in often passes through another site that the run's envelope must not allow. Payments, deletions and other irreversible steps still end the run: the design leaves anything that moves money out of scope.
 12. **Typed goals get a proposed envelope and evidence, which the person confirms.** The design's tasks are described once with their evidence. A sentence alone has neither, so the console proposes both for the kinds of task the demo sites have and lets the person edit them, and keeps typed goals on the demo sites.
 13. **An answer nobody knows in advance must at least be on the final page.** The design's checker compares an answer with the expected one. A typed question has no expected answer, so the checker then requires the answer to appear on the page the agent ended on, and says that this is all it checked.
 14. **Runs from the console go one at a time.** Each run resets the demo sites' shared state (the account's address, the outside site's visit log), so two at once would see each other's changes.

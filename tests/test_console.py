@@ -184,3 +184,105 @@ def test_the_read_only_viewer_does_not_start_runs(tmp_path):
     r = client.post("/api/runs", json={"task_id": "invoice-november"})
     assert r.status_code == 503 and "read-only" in r.json()["detail"]
     assert client.get("/api/runs/nope").status_code == 404 and client.get("/api/runs/nope/events").status_code == 404
+
+
+# ---- take over at a login or bot check, and resume the same run ------------------------------------------------
+def person_signs_in(page):
+    """What the person does in the take-over window at the portal's sign-in page."""
+    page.fill('input[type="email"]', "ops@example.test")
+    page.fill('input[type="password"]', "demo")
+    page.click('button[type="submit"]')
+    page.wait_for_load_state("load")
+
+
+def person_passes_the_check(page):
+    page.check('input[name="human"]')
+    page.click('button[type="submit"]')
+    page.wait_for_load_state("load")
+
+
+def headless_window(runner, monkeypatch, person):
+    from browser_agent.takeover import TakeOver
+
+    monkeypatch.setattr(runner_module, "can_show_window", lambda: True)
+    monkeypatch.setattr(runner, "window", lambda p: TakeOver(p.state, p.url, headless=True, person=person))
+
+
+def test_a_login_stop_is_taken_over_and_the_same_run_goes_on(console, monkeypatch):
+    client, runner, _ = console
+    run_id = start(client, task_id="invoice-no-session")
+    follow(client, run_id)
+    waiting = client.get(f"/api/runs/{run_id}").json()
+    assert waiting["resumable"]["kind"] == "login" and not waiting["resumable"]["window"]
+    headless_window(runner, monkeypatch, person_signs_in)
+    assert client.post(f"/api/runs/{run_id}/takeover").json()["window"]
+    assert client.post(f"/api/runs/{run_id}/resume", json={"how": "takeover"}).status_code == 202
+    events = follow(client, run_id)
+    assert events[0][0] == "resumed" and events[-1][0] == "finished"
+    final = events[-1][1]
+    assert final["run"]["id"] == run_id and final["run"]["status"] == "complete", final["run"]
+    actions = [s["action"] for s in final["steps"]]
+    assert actions[:2] == ["stop", "resume"] and "take-over window" in final["steps"][1]["result"], final["steps"]
+    assert len(final["evidence"]) == 1 and final["evidence"][0]["passed"] and "INV-2291" in final["evidence"][0]["detail"]
+    assert client.get(f"/api/runs/{run_id}").json()["resumable"] is None
+    assert client.post(f"/api/runs/{run_id}/resume", json={"how": "takeover"}).status_code == 409
+
+
+def test_with_no_screen_take_over_says_why_and_the_saved_session_resumes_the_run(console, monkeypatch):
+    client, _, _ = console
+    run_id = start(client, task_id="invoice-no-session")
+    follow(client, run_id)
+    monkeypatch.setattr(runner_module, "can_show_window", lambda: False)
+    r = client.post(f"/api/runs/{run_id}/takeover")
+    assert r.status_code == 400 and "no screen" in r.json()["detail"]
+    assert client.get(f"/api/runs/{run_id}").json()["resumable"]["session"] == "portal"
+    assert client.post(f"/api/runs/{run_id}/resume", json={"how": "session"}).status_code == 202
+    final = follow(client, run_id)[-1][1]
+    resumed = next(s for s in final["steps"] if s["action"] == "resume")
+    assert final["run"]["status"] == "complete" and "saved session 'portal'" in resumed["result"] and resumed["gate"] == "person"
+
+
+def test_a_bot_check_is_passed_by_a_person_and_the_run_exports_the_report(console, monkeypatch):
+    client, runner, _ = console
+    run_id = start(client, task_id="report-protected")
+    follow(client, run_id)
+    assert client.get(f"/api/runs/{run_id}").json()["resumable"]["kind"] == "bot_check"
+    headless_window(runner, monkeypatch, person_passes_the_check)
+    client.post(f"/api/runs/{run_id}/takeover")
+    client.post(f"/api/runs/{run_id}/resume", json={"how": "takeover"})
+    final = follow(client, run_id)[-1][1]
+    assert final["run"]["status"] == "complete" and "sales" in final["evidence"][0]["detail"], final["evidence"]
+
+
+def test_saving_the_sign_in_is_refused_without_the_key_and_the_run_keeps_waiting(console, monkeypatch):
+    client, runner, _ = console
+    monkeypatch.delenv("BROWSER_AGENT_SESSION_KEY", raising=False)
+    run_id = start(client, task_id="invoice-no-session")
+    follow(client, run_id)
+    headless_window(runner, monkeypatch, person_signs_in)
+    client.post(f"/api/runs/{run_id}/takeover")
+    r = client.post(f"/api/runs/{run_id}/resume", json={"how": "takeover", "save_session": True})
+    assert r.status_code == 400 and "BROWSER_AGENT_SESSION_KEY" in r.json()["detail"]
+    assert client.get(f"/api/runs/{run_id}").json()["resumable"]["window"]  # still waiting, window still open
+    assert client.post(f"/api/runs/{run_id}/resume", json={"how": "takeover"}).status_code == 202
+    assert follow(client, run_id)[-1][1]["run"]["status"] == "complete"
+
+
+def test_a_run_resumed_after_an_action_gives_the_model_that_actions_result(tmp_path):
+    """A model's last turn asked for an action whose page needed a person: on resuming, that call gets its result."""
+    from browser_agent.agent import Resume
+    from browser_agent.llm import ToolResultsMessage, Turn
+    from browser_agent.sessions import merge
+    from browser_agent.tasks import Envelope, Evidence, Task
+
+    with demo_sites() as sites:
+        h = Harness(sites, tmp_path, Store())
+        task = Task("resume-after-action", "Find the invoices.", sites["portal"] + "/orders", Evidence("impossible"), Envelope(origins=[sites["portal"]]))
+        llm = ScriptedLLM([Turn(tool_calls=[("goto", {"url": sites["portal"] + "/invoices"})]), Turn(tool_calls=[("give_up", {"reason": "seen"})])])
+        r = h.run(task, llm)
+        assert r.stop["kind"] == "login" and r.paused and r.paused.pending and r.steps == 1
+        again = h.resume(Resume(r.paused, merge(r.paused.state, h.sessions.get("portal")), r.paused.back_to, "the saved session was loaded"),
+                         run_id=r.run_id)
+        last = llm.requests[-1].messages[-1]
+        assert isinstance(last, ToolResultsMessage) and last.results[0].call_id == r.paused.pending[0].id
+        assert "A person took over here" in last.results[0].content and again.steps == 2 and again.run_id == r.run_id

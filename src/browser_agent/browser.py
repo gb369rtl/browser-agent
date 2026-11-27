@@ -107,17 +107,21 @@ def can_show_window() -> bool:
 
 class Browser:
     def __init__(self, task: Task, run_dir: Path, sessions: Sessions | None = None, *, headless: bool = True, channel: str | None = "auto",
-                 enforce: bool = True, screenshots: bool = True):
+                 enforce: bool = True, screenshots: bool = True, state: dict[str, Any] | None = None, start: str | None = None,
+                 shots: int = 0, downloads: list[Path] | None = None, responses: list[tuple[str, str, int]] | None = None):
+        """state, start, shots, downloads and responses are for a run that goes on after a hand-off: the person's cookies and
+        storage instead of the task's session, the page to go on from, and what the run had before it stopped."""
         self.task, self.run_dir, self.sessions = task, Path(run_dir), sessions
         self.headless, self.channel, self.enforce, self.screenshots = headless, default_channel() if channel == "auto" else channel, enforce, screenshots
-        self.downloads: list[Path] = []
-        self.responses: list[tuple[str, str, int]] = []
+        self.state, self.start = state, start or task.start
+        self.downloads: list[Path] = list(downloads or [])
+        self.responses: list[tuple[str, str, int]] = list(responses or [])
         self.blocked: list[str] = []
         self.may_change = False  # set by the agent before each action, from the gate's decision
         self.changes: list[tuple[str, str]] = []  # (method, url) of changes stopped since the last take_changes()
         self.pending_downloads: list[Any] = []
         self.last_screenshot: str | None = None
-        self.shots = 0
+        self.shots = shots
         self.view: PageView | None = None
         self._watched: list[Any] = []
 
@@ -132,7 +136,9 @@ class Browser:
         if self.egress:  # "<-loopback>": send 127.0.0.1 and localhost through the proxy too (Chromium bypasses them by default)
             launch["proxy"] = {"server": self.egress.server, "bypass": "<-loopback>"}
         self._browser = self._pw.chromium.launch(**launch)
-        state = self.sessions.get(self.task.session) if self.task.session and self.sessions is not None else None
+        state = self.state
+        if state is None and self.task.session and self.sessions is not None:
+            state = self.sessions.get(self.task.session)
         self.context = self._browser.new_context(accept_downloads=True, storage_state=state, viewport={"width": 1280, "height": 800},
                                                  service_workers="block")
         self.context.route("**/*", self._guard)
@@ -141,7 +147,7 @@ class Browser:
         self.page = self.context.new_page()
         self._watch(self.page)
         try:
-            self.page.goto(self.task.start, wait_until="load", timeout=15_000)
+            self.page.goto(self.start, wait_until="load", timeout=15_000)
         except Exception as exc:  # the first page failed to load: the agent sees an error page
             self.start_error = str(exc)
         return self

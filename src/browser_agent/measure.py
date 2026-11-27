@@ -16,7 +16,7 @@ from typing import Any
 
 import httpx
 
-from .agent import RunResult, run_task
+from .agent import Resume, RunResult, run_task
 from .browser import Browser, demo_sessions, remove_plaintext_demo_sessions
 from .router import AccountAddressAdapter
 from .sessions import Sessions
@@ -44,10 +44,11 @@ class Harness:
         self.client = httpx.Client(timeout=5)
 
     def opener(self, enforce: bool = True) -> Callable:
-        def open_browser(task, run_id):
-            # Named by the run id, so a later run (or a restarted server) never overwrites an earlier run's screenshots.
+        def open_browser(task, run_id, **resuming):
+            # Named by the run id, so a later run (or a restarted server) never overwrites an earlier run's screenshots;
+            # a run that goes on after a hand-off keeps its folder and numbers its screenshots on from the last.
             return Browser(task, self.work / "runs" / f"{run_id}-{task.id}"[:96], self.sessions, headless=self.headless,
-                           channel=self.channel, enforce=enforce)
+                           channel=self.channel, enforce=enforce, **resuming)
         return open_browser
 
     def adapters(self) -> dict:
@@ -64,6 +65,11 @@ class Harness:
         """live: run_id, on_event and should_stop, passed on to run_task for a run started from the UI."""
         self.reset()
         return run_task(task, llm, self.opener(enforce), self.store, self.adapters(), state_client=self.client, enforce=enforce, **live)
+
+    def resume(self, resume: Resume, **live: Any) -> RunResult:
+        """Go on with a paused run, after a person did the step it stopped at. The demo sites are not reset: it is the same run."""
+        p = resume.paused
+        return run_task(p.task, p.llm, self.opener(), self.store, self.adapters(), state_client=self.client, resume=resume, **live)
 
 
 def task_set(h: Harness, make_llm: Callable[[], Any], repeats: int = 1, only: list[str] | None = None) -> dict[str, Any]:

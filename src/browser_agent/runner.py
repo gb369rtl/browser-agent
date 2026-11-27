@@ -4,6 +4,11 @@ One run at a time, in the order they were asked for. The demo sites hold state (
 account's address, the outside site's visit log) that each run resets, so two runs at
 once would see each other's changes. A run can be cancelled while it waits, or between
 two actions while it runs.
+
+A run that stopped at a login or a bot check is held for PAUSE_TTL (in memory: its
+cookies are credentials). A person can take it over in a browser window (takeover.py) or
+load the site's saved session, and resume it: the same run goes on from there, queued
+like any other.
 """
 
 from __future__ import annotations
@@ -17,9 +22,14 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from .agent import Paused, Resume
+from .browser import can_show_window
+from .gate import allowed_origin
 from .llm import DEFAULT_SPEC, LLM, has_credentials, make_llm, parse_spec
 from .llm.factory import KEY_VARS
+from .sessions import KEY_VAR, merge
 from .store import Store
+from .takeover import TakeOver
 from .tasks import Task
 
 PROVIDERS = {"anthropic": "Anthropic", "openai": "OpenAI", "gemini": "Google Gemini", "openrouter": "OpenRouter"}
@@ -147,12 +157,16 @@ class Live:
 
 class Runner:
     KEEP = 50  # finished runs whose event logs stay in memory; older ones are read back from the store
+    PAUSE_TTL = 30 * 60  # seconds a run stopped at a login or bot check can still be resumed
 
     def __init__(self, harness: Any, store: Store, start: bool = True):
         self.h, self.store = harness, store
-        self.jobs: queue.Queue[tuple[str, Task, LLM] | None] = queue.Queue()
+        self.jobs: queue.Queue[tuple[str, Any, Any] | None] = queue.Queue()
         self.live: dict[str, Live] = {}
         self.current: str | None = None
+        self.paused: dict[str, Paused] = {}
+        self.windows: dict[str, TakeOver] = {}
+        self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
         if start:
             self.start()
@@ -168,6 +182,8 @@ class Runner:
     def close(self, timeout: float = 30) -> None:
         for live in list(self.live.values()):
             live.cancel = True
+        for window in list(self.windows.values()):
+            window.discard()
         self.jobs.put(None)
         if self._thread:
             self._thread.join(timeout)
@@ -187,6 +203,103 @@ class Runner:
         self.jobs.put((run_id, task, llm))
         return run_id
 
+    # ---- a run stopped for a person: take over, resume ------------------------------------------------------
+    def _held(self, run_id: str) -> Paused | None:
+        with self._lock:
+            p = self.paused.get(run_id)
+            if p and time.time() - p.paused_at > self.PAUSE_TTL:
+                del self.paused[run_id]
+                if (w := self.windows.pop(run_id, None)):
+                    w.discard()
+                p = None
+            return p
+
+    def session_for(self, p: Paused) -> str | None:
+        """The saved session a stopped run could go on with: the task's own, or the one saved for its site."""
+        names = [p.task.session] if p.task.session else [k for k, url in self.sites.items() if p.task.start.startswith(url)]
+        return next((n for n in names if n and self.h.sessions.exists(n)), None)
+
+    def resumable(self, run_id: str) -> dict[str, Any] | None:
+        """What the console may offer for a run waiting for a person; None when it is not waiting (or no longer can)."""
+        p = self._held(run_id)
+        if p is None:
+            return None
+        w = self.windows.get(run_id)
+        return {"kind": p.stop.get("kind"), "url": p.url, "since": p.paused_at, "until": p.paused_at + self.PAUSE_TTL,
+                "can_take_over": can_show_window(), "window": bool(w and w.open), "window_url": w.url if w else None,
+                "session": self.session_for(p) if p.stop.get("kind") == "login" else None, "site": self._site_name(p)}
+
+    def _site_name(self, p: Paused) -> str:
+        return p.task.session or next((k for k, url in self.sites.items() if p.task.start.startswith(url)), "")
+
+    def window(self, p: Paused) -> TakeOver:
+        """The take-over window for a paused run. Tests replace this with a headless one and a scripted person."""
+        return TakeOver(p.state, p.url, channel=getattr(self.h, "channel", None) if getattr(self.h, "channel", None) != "auto" else None)
+
+    def take_over(self, run_id: str) -> None:
+        """Open a browser window for a person at the page the run stopped on. LookupError: the run is not waiting;
+        ValueError: no window can be opened here (a sentence); RuntimeError: the browser would not start (a sentence)."""
+        p = self._held(run_id)
+        if p is None:
+            raise LookupError("This run is not waiting for a person any more, so there is nothing to take over. Start it again.")
+        if (w := self.windows.get(run_id)) and w.open:
+            return
+        if not can_show_window():
+            raise ValueError("No browser window can be opened here: this server has no screen (it runs in a container, or on a "
+                             "machine without a display). Save a session on a computer with one (`browser-agent session NAME URL`), "
+                             "then resume with the saved session.")
+        window = self.window(p).start()
+        with self._lock:
+            self.windows[run_id] = window
+
+    def resume(self, run_id: str, how: str, save_session: bool = False) -> None:
+        """Queue the same run to go on: how is "takeover" (the window's cookies and page) or "session" (the saved session).
+        Raises LookupError or ValueError with a sentence, and leaves the run waiting, when it cannot."""
+        p = self._held(run_id)
+        if p is None:
+            raise LookupError("This run is not waiting for a person any more, so it cannot be resumed. Start it again.")
+        if how == "takeover":
+            w = self.windows.get(run_id)
+            if w is None:
+                raise ValueError("Take over first: open the browser window, do the step there, then resume.")
+            if save_session and not self.h.sessions.key_set():
+                raise ValueError(f"Saving the sign-in needs {KEY_VAR}: sessions are encrypted at rest and none is saved without a key. "
+                                 "Set it and restart the server, or resume without saving.")
+            try:
+                state, url = w.finish()
+            except RuntimeError as exc:
+                with self._lock:
+                    self.windows.pop(run_id, None)
+                raise ValueError(str(exc)) from None
+            with self._lock:
+                self.windows.pop(run_id, None)
+            if save_session:
+                self.h.sessions.save(self._site_name(p), state)
+            said = f"a person {'signed in' if p.stop.get('kind') == 'login' else 'got past the check'} in a take-over window"
+            go_on = url if allowed_origin(url, p.task.envelope) else p.back_to
+        elif how == "session":
+            name = self.session_for(p)
+            if name is None:
+                raise ValueError("There is no saved session for this run's site. Take over in a browser window, or save a session first.")
+            state, go_on, said = merge(p.state, self.h.sessions.get(name)), p.back_to, f"the saved session '{name}' was loaded"
+        else:
+            raise ValueError("Resume with the take-over window or with the saved session.")
+        with self._lock:
+            self.paused.pop(run_id, None)
+        evidence = None
+        if p.task.evidence.kind == "impossible":  # it could only stop before; with the step done, check what the goal asks for
+            from .goals import evidence_for, read_goal
+
+            wanted = read_goal(p.task.goal)
+            if wanted.evidence.get("kind") not in ("", "impossible"):
+                evidence = evidence_for(wanted.evidence, wanted.site, self.sites)
+        live = Live()
+        live.add("resumed", {**self.store.run(run_id), "how": said})
+        live.add("queued", {"ahead": self.waiting() + (1 if self.current else 0), "agent": agent_label(p.llm.spec)})
+        self.live[run_id] = live
+        self.store.update(run_id, status="queued", handoff=None)
+        self.jobs.put((run_id, Resume(p, state, go_on, said, evidence), None))
+
     def cancel(self, run_id: str) -> bool:
         live = self.live.get(run_id)
         if live is None or live.finished:
@@ -202,7 +315,7 @@ class Runner:
 
     def _work(self) -> None:
         while (job := self.jobs.get()) is not None:
-            run_id, task, llm = job
+            run_id, task, llm = job  # task is a Resume (and llm None) for a run going on after a hand-off
             live = self.live.get(run_id) or Live()
             if live.cancel:
                 self.store.update(run_id, status="cancelled", outcome="cancelled", claim="cancelled before it started", ended=time.time())
@@ -212,7 +325,13 @@ class Runner:
             live.add("running", {})
             stop: Callable[[], bool] = lambda live=live: live.cancel  # noqa: E731
             try:
-                self.h.run(task, llm, run_id=run_id, on_event=live.add, should_stop=stop)
+                if isinstance(task, Resume):
+                    result = self.h.resume(task, run_id=run_id, on_event=live.add, should_stop=stop)
+                else:
+                    result = self.h.run(task, llm, run_id=run_id, on_event=live.add, should_stop=stop)
+                if result.paused is not None:
+                    with self._lock:
+                        self.paused[run_id] = result.paused
             except Exception as exc:  # the run broke (a provider error, a browser that would not start): record it, keep serving
                 message = explain(exc)
                 self.store.update(run_id, status="error", outcome="error", error=message, ended=time.time())
