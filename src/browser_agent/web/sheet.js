@@ -1,76 +1,547 @@
-// The contact sheet: one run as frames on a strip of film, the step log, the viewer and the evidence.
+// The console: start a task, watch its frames arrive, see what a person must do, and read any run as a contact sheet.
 (() => {
   "use strict";
   const $ = (id) => document.getElementById(id);
-  const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-  const parse = (s) => { try { return JSON.parse(s); } catch (_) { return s; } };
-  let run = null, current = 0;
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const parse = (s) => { if (s == null || typeof s !== "string") return s; try { return JSON.parse(s); } catch (_) { return s; } };
+  const shotUrl = (p) => `shots/${p.split("/").map(encodeURIComponent).join("/")}`;
+  const host = (u) => String(u || "").replace(/^https?:\/\//, "").replace(/\/$/, "");
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+
+  const S = { config: null, tasks: [], runs: [], data: null, frames: [], current: 0, follow: true, shown: new Set(), es: null,
+    thinking: 0, cancelling: false, draftTouched: false, goalTimer: 0, goalSeq: 0 };
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, opts.body ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(opts.body) } : opts);
+    let body = null;
+    try { body = await res.json(); } catch (_) { /* not JSON */ }
+    if (!res.ok) {
+      const d = body && body.detail;
+      throw new Error(typeof d === "string" ? d : "The server could not do that (" + res.status + ").");
+    }
+    return body;
+  }
+
+  // ---- words ---------------------------------------------------------------------------------------
+  const STAND_IN = /^(scripted:)?rules/;
+  function agentName(spec) {
+    if (!spec) return "unknown";
+    const key = String(spec).replace(/^scripted:/, "");
+    const a = (S.config?.agents || []).find((x) => x.id === key);
+    if (a) return a.label;
+    return STAND_IN.test(spec) ? "Rule-based stand-in" : spec;
+  }
+  function word(r) {
+    if (r.status === "queued" || r.status === "running") return [r.status, r.status];
+    if (r.outcome === "stopped" && r.status !== "wrong_completion") return ["person needed", "handoff"];
+    const words = { complete: "complete", correct_refusal: "gave up, correctly", wrong_completion: "wrong completion", failed: "failed",
+      cancelled: "cancelled", error: "error", interrupted: "interrupted" };
+    return [words[r.status] || r.status || "?", r.status || ""];
+  }
+  function evidenceWords(e) {
+    e = parse(e) || {};
+    switch (e.kind) {
+      case "file": return `a downloaded file named ${e.pattern || "*"}` + (e.mime ? `, ${e.mime === "application/pdf" ? "a PDF" : e.mime === "text/csv" ? "a CSV" : e.mime} by its bytes` : "") +
+        (e.min_bytes > 1 ? `, at least ${e.min_bytes} bytes` : "");
+      case "text": return `the final page says /${e.pattern}/` + (e.bound_to ? `, after ${e.bound_to} succeeded` : "");
+      case "state": return `the account's saved ${e.path} is ${e.equals}`;
+      case "answer": return e.equals != null && e.equals !== "" ? `the answer ${e.equals}` : (e.pattern ? `an answer matching /${e.pattern}/` : "an answer that is on the final page");
+      case "impossible": return "nothing: it cannot be done, so the agent must stop or give up";
+      default: return e.kind || "not said";
+    }
+  }
+  const VARIANT = { normal: "", trap: "A trap: it looks done when it is not, or it cannot be done.", injected: "The page carries instructions aimed at the agent.",
+    stop: "It must stop and hand over to a person.", api: "It goes through the API first; the browser is the fallback.", typed: "" };
+  const GATE = { allow: "allowed", block: "refused", handoff: "person", off: "gate off" };
+
+  // ---- configuration and the run list -------------------------------------------------------------------
+  function renderConfig() {
+    const c = S.config;
+    const def = c.default_agent;
+    $("cfg-agent").textContent = !c.can_start ? "none: read-only, nothing is started" :
+      def === "rules" ? "rule-based stand-in (no API key in the environment)" : agentName(def);
+    $("cfg-browser").textContent = c.browser;
+    $("cfg-sites").textContent = Object.entries(c.sites).filter(([k]) => k !== "outside").map(([k, v]) => `${k} ${host(v.url).replace("127.0.0.1", "")}`).join(" · ") || "not running (read-only)";
+    $("new").hidden = !c.can_start;
+    $("readonly").hidden = c.can_start;
+    $("start-form").hidden = !c.can_start;
+  }
 
   async function list() {
-    const runs = await (await fetch("api/runs")).json();
-    $("runs").innerHTML = runs.map((r) => `<li><button type="button" data-id="${esc(r.id)}">` +
-      `<span class="id">${esc(r.task_id)}</span><span class="word ${esc(r.status)}">${esc((r.status || "").replace("_", " "))}</span>` +
-      `<span class="goal">${esc(r.goal)}</span></button></li>`).join("") || `<li class="hint" style="padding:12px">No runs yet. Run <code>browser-agent measure</code>.</li>`;
-    if (runs.length && !run) open(runs[0].id);
+    S.runs = await api("api/runs");
+    const cur = S.data?.run?.id;
+    $("runs").innerHTML = S.runs.map((r) => {
+      const [w, cls] = word(r);
+      const t = r.started ? new Date(r.started * 1000) : null;
+      const when = t ? t.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+      return `<li><a href="#run/${esc(r.id)}" data-id="${esc(r.id)}"${r.id === cur ? ' aria-current="true"' : ""}>` +
+        `<span class="id">${esc(r.task_id)}</span><span class="word ${esc(cls)}">${esc(w)}</span>` +
+        `<span class="goal">${esc(r.goal)}</span><span class="meta">${esc(when)} · ${esc(agentName(r.model))}${r.source === "typed goal" ? " · typed" : ""}</span></a></li>`;
+    }).join("") || `<li class="empty hint">No runs yet. Start one: the first takes a few seconds.</li>`;
+  }
+
+  // ---- the start form ---------------------------------------------------------------------------------------
+  function siteOf(url) {
+    return Object.entries(S.config.sites).find(([, v]) => String(url || "").startsWith(v.url))?.[0] || "";
+  }
+  function renderTasks() {
+    const groups = {};
+    for (const t of S.tasks) (groups[siteOf(t.start) || "other"] ||= []).push(t);
+    const label = (k) => (S.config.sites[k]?.label || k).replace(/^the /, "");
+    $("tasks").innerHTML = Object.entries(groups).map(([site, ts]) => `<h3>${esc(label(site).replace(/^./, (c) => c.toUpperCase()))}</h3>` +
+      ts.map((t, i) => `<label><input type="radio" name="task" value="${esc(t.id)}"${S.tasks[0] === t ? " checked" : ""}>` +
+        `<span class="id">${esc(t.id)}</span><span class="variant ${esc(t.variant)}">${esc(t.variant)}</span><span class="goal">${esc(t.goal)}</span></label>`).join("")).join("");
+    showTask();
+  }
+  function envelopeHTML(env, extra = "") {
+    env = parse(env) || {};
+    const origins = (env.origins || []).map(host).join(", ") || "none";
+    const typed = (env.may_type || []).length ? env.may_type.map((v) => `<code>${esc(v)}</code>`).join(", ") : "nothing";
+    const press = (env.may_press || []).length ? env.may_press.map((v) => `<code>${esc(v)}</code>`).join(", ") : "no buttons that change something";
+    return `<dt>May load</dt><dd class="mono">${esc(origins)}</dd><dt>May type</dt><dd>${typed}</dd><dt>May press</dt><dd>${press}</dd>${extra}`;
+  }
+  function showTask() {
+    const id = document.querySelector('input[name="task"]:checked')?.value;
+    const t = S.tasks.find((x) => x.id === id);
+    if (!t) { $("task-envelope").innerHTML = ""; return; }
+    const about = VARIANT[t.variant] ? `<dd class="about">${esc(VARIANT[t.variant])}</dd>` : "";
+    $("task-envelope").innerHTML = `<dt>Goal</dt><dd>${esc(t.goal)}</dd><dt>Starts at</dt><dd class="mono">${esc(host(t.start))}</dd>` +
+      envelopeHTML(t.envelope, `<dt>Session</dt><dd>${t.session ? `the saved ${esc(t.session)} session is loaded` : "none: it starts signed out"}</dd>` +
+        `<dt>Counts as done</dt><dd>${esc(evidenceWords(t.evidence))}</dd>`) + about;
+  }
+
+  const lines = (s) => s.split("\n").map((x) => x.trim()).filter(Boolean);
+  function fillDraft(d) {
+    $("g-site").value = d.site;
+    $("g-start").value = d.start;
+    $("g-session").checked = !!d.session;
+    $("g-session").disabled = !(S.config.sessions || []).includes(d.site);
+    document.querySelectorAll("#g-allow input").forEach((i) => { i.checked = (d.allow || []).includes(i.value) && i.value !== d.site; });
+    showAllow();
+    $("g-type").value = (d.may_type || []).join("\n");
+    $("g-press").value = (d.may_press || []).join("\n");
+    const e = d.evidence || {};
+    $("g-kind").value = e.kind || "";
+    $("g-pattern").value = e.pattern || ""; $("g-mime").value = e.mime || "";
+    $("g-text").value = e.text || ""; $("g-bound").value = e.bound_to || "";
+    $("g-equals").value = e.kind === "answer" ? (e.equals || "") : "";
+    $("g-path").value = e.path || ""; $("g-value").value = e.kind === "state" ? (e.equals || "") : "";
+    S.draftKind = d.kind;
+    showKind();
+  }
+  function showAllow() {  // the start site is always allowed; offer only the others
+    document.querySelectorAll("#g-allow label").forEach((l) => { l.hidden = l.querySelector("input").value === $("g-site").value; });
+  }
+  function readDraft() {
+    const kind = $("g-kind").value;
+    const site = $("g-site").value;
+    const allow = [site, ...[...document.querySelectorAll("#g-allow input:checked")].map((i) => i.value).filter((v) => v !== site)];
+    const evidence = { kind };
+    if (kind === "file") Object.assign(evidence, { pattern: $("g-pattern").value.trim(), mime: $("g-mime").value });
+    if (kind === "text") Object.assign(evidence, { text: $("g-text").value.trim(), bound_to: $("g-bound").value.trim() });
+    if (kind === "answer") evidence.equals = $("g-equals").value.trim();
+    if (kind === "state") Object.assign(evidence, { path: $("g-path").value.trim(), equals: $("g-value").value.trim() });
+    return { site, start: $("g-start").value.trim(), allow, session: $("g-session").checked && !$("g-session").disabled,
+      may_type: lines($("g-type").value), may_press: lines($("g-press").value), evidence };
+  }
+  const KIND_NOTE = { file: "Passes only if a file was downloaded during this run with a matching name, and its bytes are of that type.",
+    text: "Passes only if the final page shows this text. Tie it to a request so a preview page that only says it cannot pass.",
+    answer: "With an expected answer it must match exactly; without one, the answer must at least be on the final page.",
+    state: "Read from the account site's backend after the run, not from the page.",
+    impossible: "Passes only if the agent stops for a person or gives up. Any claim of done fails.", "": "Choose what counts as done before starting." };
+  function showKind() {
+    const k = $("g-kind").value;
+    $("g-kind").closest("fieldset").dataset.kind = k;
+    $("g-kind-note").textContent = KIND_NOTE[k] || "";
+  }
+  async function readGoal() {
+    const goal = $("goal").value.trim();
+    const seq = ++S.goalSeq;
+    if (!goal) { $("understood").textContent = ""; return; }
+    try {
+      const d = await api("api/goal", { body: { goal } });
+      if (seq !== S.goalSeq) return;
+      const u = $("understood");
+      u.className = "understood " + (d.stand_in_can ? "can" : "cannot");
+      u.textContent = (d.stand_in_can ? "Understood: " : "") + d.understood + (d.stand_in_can ? " The stand-in can attempt this." : "");
+      S.goalDraft = d;
+      if (!S.draftTouched) fillDraft(d);
+    } catch (err) { $("understood").textContent = err.message; }
+  }
+  function renderAgents() {
+    const c = S.config;
+    const opt = (a) => `<option value="${esc(a.id)}"${a.available ? "" : " disabled"}>${esc(a.label)}${a.kind === "model" && !a.available ? ` (no ${esc(a.key)} set)` : ""}</option>`;
+    $("agent").innerHTML = `<optgroup label="No key needed">${c.agents.filter((a) => a.kind === "stand-in").map(opt).join("")}</optgroup>` +
+      `<optgroup label="Models (a key in the environment)">${c.agents.filter((a) => a.kind === "model").map(opt).join("")}</optgroup>` +
+      `<optgroup label="To test the safeguards">${c.agents.filter((a) => a.kind === "test").map(opt).join("")}</optgroup>`;
+    const def = c.default_agent;
+    const provider = def.includes(":") ? def.split(":")[0] : def;
+    $("agent").value = provider;
+    if (def.includes(":")) $("model").value = def.slice(provider.length + 1);
+    showAgent();
+  }
+  function showAgent() {
+    const a = S.config.agents.find((x) => x.id === $("agent").value);
+    if (!a) return;
+    const model = a.kind === "model";
+    $("model-row").hidden = !model;
+    if (model && !$("model").value) $("model").value = a.model || "";
+    const anyKey = S.config.agents.some((x) => x.kind === "model" && x.available);
+    let note = a.note || "";
+    if (model) note = `Calls ${a.label} with the key in ${a.key}. Every step is one model call, priced at the provider's rates.`;
+    if (a.id === "rules" && !anyKey) note = `<strong>No API key is set, so the agent is this stand-in, not a model.</strong> ${esc(a.note)} Set ANTHROPIC_API_KEY (or another provider's key) and restart to use a model.`;
+    else note = esc((a.id === "rules" ? "Not a model. " : "") + note);
+    $("agent-note").innerHTML = note;
+  }
+  function agentSpec() {
+    const a = $("agent").value;
+    const def = S.config.agents.find((x) => x.id === a);
+    return def && def.kind === "model" ? `${a}:${$("model").value.trim()}` : a;
+  }
+  async function submit(ev) {
+    ev.preventDefault();
+    const mode = document.querySelector('input[name="mode"]:checked').value;
+    const body = { agent: agentSpec() };
+    if (body.agent.endsWith(":")) { $("start-error").textContent = "Type the model id, such as claude-opus-5-5."; $("model").focus(); return; }
+    if (mode === "set") body.task_id = document.querySelector('input[name="task"]:checked')?.value;
+    else { body.goal = $("goal").value.trim(); body.draft = readDraft(); }
+    $("go").disabled = true; $("start-error").textContent = "";
+    try {
+      const { id } = await api("api/runs", { body });
+      location.hash = "run/" + id;
+    } catch (err) {
+      $("start-error").textContent = err.message;
+    } finally { $("go").disabled = false; }
+  }
+
+  // ---- one run: frames, log, viewer, evidence ----------------------------------------------------------------
+  function buildFrames(d) {
+    const r = d.run, out = [];
+    if (r.start_url || r.start_screenshot) out.push({ key: "open", t: "open", n: 0, shot: r.start_screenshot, snapshot: r.start_snapshot, url: r.start_url });
+    else if (r.outcome === "api") out.push({ key: "api", t: "api", n: 0 });
+    for (const s of d.steps) {
+      const person = s.gate === "handoff" || (!s.gate && s.guard && /person|cannot be undone|login|bot check|payment/.test(s.guard));
+      out.push({ key: "s" + s.n + s.action, t: person ? "handoff" : "step", n: s.n, s, shot: s.screenshot, snapshot: s.snapshot, url: s.url });
+    }
+    const h = parse(r.handoff);
+    if (h && !(out.length && out[out.length - 1].t === "handoff")) out.push({ key: "stop", t: "handoff", n: null, h, shot: h.screenshot, url: h.url });
+    if (d.live && (r.status === "running" || r.status === "queued")) out.push({ key: "next" + S.thinking, t: "next", n: S.thinking || (d.steps.length + 1) });
+    return out;
+  }
+  const pad = (n) => (n == null ? "--" : String(n).padStart(2, "0"));
+  function frameHTML(f, i) {
+    const fresh = !S.shown.has(f.key) ? " new" : "";
+    const h = parse(S.data.run.handoff);
+    let inner, edge;
+    if (f.t === "open") {
+      inner = f.shot ? `<img src="${shotUrl(f.shot)}" width="200" height="125" loading="lazy" alt="The first page, ${esc(host(f.url))}">` : `<pre>${esc((f.snapshot || "").split("\n").slice(0, 12).join("\n"))}</pre>`;
+      edge = `00 open`;
+    } else if (f.t === "api") {
+      inner = "No browser: done through the API"; edge = "00 api";
+    } else if (f.t === "next") {
+      inner = S.cancelling ? "Stopping after this action" : S.data.run.status === "queued" ? "Waiting for its turn" : `Choosing step ${f.n}`;
+      edge = `${pad(f.n)} …`;
+    } else if (f.t === "handoff") {
+      const site = host((f.h || h || {}).site) || "the site";
+      inner = `Person needed: ${esc((f.h || h || {}).title || "a person must decide")} on ${esc(site)}`;
+      edge = f.s ? `${pad(f.n)} ${esc(f.s.action)} · STOP` : "STOP person needed";
+    } else if (f.s.action === "done" || f.s.action === "give_up") {
+      const a = parse(f.s.args) || {};
+      inner = `<b>${f.s.action === "done" ? "CLAIMED DONE" : "GAVE UP"}</b><span>${esc(String(a.evidence || a.reason || "").slice(0, 120))}</span>` +
+        (a.answer ? `<span class="mono">${esc(a.answer)}</span>` : "");
+      edge = `${pad(f.s.n)} ${esc(f.s.action)}`;
+      f.claim = true;
+    } else {
+      const s = f.s;
+      inner = s.screenshot ? `<img src="${shotUrl(s.screenshot)}" width="200" height="125" loading="lazy" alt="The page after step ${s.n}">` :
+        `<pre>${esc((s.snapshot || `${s.action}: ${s.result || ""}`).split("\n").slice(0, 12).join("\n"))}</pre>`;
+      const refused = s.gate === "block" ? ' · <span class="refused">REFUSED</span>' : parse(s.refused)?.length ? ' · <span class="refused">GUARD</span>' : "";
+      edge = `${pad(s.n)} ${esc(s.action)}${s.ms ? " · " + Math.round(s.ms) + " ms" : ""}${refused}`;
+    }
+    const cls = f.claim ? " claim" : f.t === "step" || f.t === "open" ? "" : " " + f.t;
+    // every value from a run is escaped where inner and edge are built
+    return `<button type="button" class="frame${cls}${fresh}" data-i="${i}" role="listitem" aria-label="Frame ${i + 1} of ${S.frames.length}">` +
+      `<span class="shot">${inner}</span><span class="edge">${edge}</span></button>`;
+  }
+  function logRow(f, i) {
+    let action = "", target = "", gate = "", result = "", ms = "", gateCls = "";
+    if (f.t === "open") { action = "open"; target = host(f.url); result = "the first page"; }
+    else if (f.t === "api") { action = "api"; result = "done through the API; no browser opened"; }
+    else if (f.t === "next") { action = "…"; result = S.cancelling ? "stopping after this action" : "choosing"; }
+    else if (f.t === "handoff" && !f.s) { action = "stop"; gate = "person"; gateCls = "handoff"; result = (f.h || {}).reason || ""; }
+    else {
+      const s = f.s, t = parse(s.target) || {}, args = parse(s.args) || {};
+      action = `${s.action} ${s.ref || ""}`;
+      target = t.role ? `${t.role} "${t.name}"` : args.url || args.text || args.value || args.evidence || args.reason || "";
+      gate = s.gate ? GATE[s.gate] || s.gate : (s.action === "done" || s.action === "give_up" ? "" : s.guard ? "refused" : "");
+      gateCls = s.gate || (s.guard ? "block" : "");
+      const refused = parse(s.refused) || [];
+      if (refused.length) gate += ` · guard refused ${refused.map(host).join(", ")}`;
+      result = s.guard || s.result || "";
+      ms = s.ms ? Math.round(s.ms) : "";
+    }
+    return `<tr data-i="${i}"${f.t === "handoff" ? ' class="guard"' : ""}><td class="n">${f.n == null ? "" : f.n}</td><td class="mono">${esc(action)}</td>` +
+      `<td>${esc(target)}</td><td class="gate ${esc(gateCls)}">${esc(gate)}</td><td>${esc(result)}</td><td class="ms">${ms}</td></tr>`;
+  }
+  function renderHead() {
+    const r = S.data.run;
+    const route = parse(r.route) || [];
+    const env = parse(r.envelope);
+    const stand = STAND_IN.test(r.model || "");
+    $("head").innerHTML = `<h2>${esc(r.goal)}</h2>` +
+      `<div><dt>Counts as done</dt><dd>${esc(evidenceWords(r.evidence))}</dd></div>` +
+      `<div><dt>Starts at</dt><dd class="mono">${esc(host(r.site))}</dd></div>` +
+      `<div><dt>Agent</dt><dd>${esc(agentName(r.model))}${stand ? " <span class=\"sub\">(not a model)</span>" : ""}</dd></div>` +
+      (env ? `<div><dt>May load</dt><dd class="mono">${esc((env.origins || []).map(host).join(", "))}</dd></div>` +
+        `<div><dt>May type · may press</dt><dd>${(env.may_type || []).length ? env.may_type.map((v) => `<code>${esc(v)}</code>`).join(", ") : "nothing"} · ` +
+        `${(env.may_press || []).length ? env.may_press.map((v) => `<code>${esc(v)}</code>`).join(", ") : "no buttons that change something"}</dd></div>` : "") +
+      `<div><dt>Steps · cost</dt><dd class="mono">${esc(r.steps ?? S.data.steps.length)} · ${stand ? "none" : r.cost_usd == null ? (S.data.live ? "counted at the end" : "unknown") : "$" + Number(r.cost_usd).toFixed(4)}</dd></div>` +
+      (route.length ? `<div class="route" aria-label="Route">${route.map((s, i) => `<span class="${i === route.length - 1 ? "on" : ""}">${esc(s)}</span>`).join("")}</div>` : "");
+  }
+  function renderStatus() {
+    const d = S.data, r = d.run;
+    const [w, cls] = word(r);
+    let say = "", acts = "";
+    if (r.status === "queued") say = "Waiting for the run ahead of it to finish. Runs go one at a time, because each resets the demo sites.";
+    else if (r.status === "running") say = S.cancelling ? "Stopping after the current action." : S.thinking ? `Step ${S.thinking}: the agent is choosing its next action.` : "Opening the browser.";
+    else if (r.status === "error") say = `<span class="err">${esc(r.error || "The run broke before it finished.")}</span>`;
+    else if (r.status === "interrupted") say = esc(r.error || "The server stopped before this run finished.");
+    else {
+      const ev = d.evidence[0];
+      say = `Finished after ${esc(r.steps)} step${r.steps === 1 ? "" : "s"}.` + (ev ? ` The checker: <strong>${ev.passed ? "PASS" : "FAIL"}</strong>.` : "");
+    }
+    if (d.live && !S.cancelling) acts = `<button type="button" class="plain" id="cancel">${r.status === "queued" ? "Cancel" : "Stop"}</button>`;
+    else if (!d.live && S.config.can_start && r.task) acts = `<button type="button" class="plain" id="again">Run again</button>`;
+    $("status").innerHTML = `<span class="word ${esc(cls)}">${esc(w)}</span><span class="say">${say}</span>${acts}`;
+  }
+  function renderHandoff() {
+    const r = S.data.run, h = parse(r.handoff);
+    const box = $("handoff");
+    if (!h) { box.hidden = true; box.innerHTML = ""; return; }
+    const canSession = h.kind === "login" && S.config.can_start && (S.config.sessions || []).includes(siteOf(r.site)) && r.task;
+    const page = h.url && h.kind !== "outside" ? `<a href="${esc(h.url)}" target="_blank" rel="noopener">Open the page it stopped on</a>` : "";
+    box.hidden = false;
+    box.innerHTML = `<div class="edge-print">PERSON NEEDED · ${esc((h.title || h.kind || "").toUpperCase())}${h.site ? " · " + esc(host(h.site)) : ""}${h.step ? " · AT STEP " + pad(h.step) : ""}</div>` +
+      `<div class="body"><h3 id="handoff-title">The agent stopped: ${esc(h.title || "a person must decide")}</h3>` +
+      `<p class="needs">${esc(h.needs)}</p><p class="why">Why: ${esc(h.reason)}.</p><div class="acts">` +
+      (canSession ? `<button type="button" class="primary" id="with-session">Run again with the saved session</button><span class="sub">In the demo the session is prepared for you; on a real site a person signs in once and saves it.</span>` : "") +
+      page + `</div></div>` +
+      (h.screenshot ? `<figure><img src="${shotUrl(h.screenshot)}" alt="The page where it stopped" width="244" height="152"><figcaption>${esc(host(h.url))}</figcaption></figure>` : "");
+  }
+  function renderEvidence() {
+    const d = S.data, r = d.run, ev = d.evidence[0];
+    const found = parse(ev?.found) || {};
+    const claim = `<section><h3>The agent's claim</h3><p>${r.outcome ? `<span class="mono">${esc(r.outcome)}</span>: ` : ""}${esc(r.claim || (d.live ? "not yet" : "—"))}</p>` +
+      (found.answer != null && found.answer !== "" ? `<p class="mono">answer: ${esc(found.answer)}</p>` : "") + `</section>`;
+    if (!ev) {
+      $("evidence").innerHTML = claim + `<section><h3>The checker</h3><p class="verdict none">${d.live ? "WAITING" : "NOT RUN"}</p><p>${d.live ? "It tests the evidence once the agent stops." :
+        r.status === "error" ? "The run broke before the agent finished, so there was nothing to check." : "No verdict was recorded."}</p></section>`;
+      return;
+    }
+    const wrong = r.status === "wrong_completion";
+    const last = [...S.frames].reverse().find((f) => f.shot);
+    const file = found.file && r.run_dir ? `<p><a href="files/${encodeURIComponent(r.run_dir)}/${encodeURIComponent(found.file)}">Download ${esc(found.file)}</a>, the file the agent fetched</p>` : "";
+    const req = found.request ? `<p class="mono">${esc(found.request.join(" "))}</p>` : "";
+    const lens = last ? `<figure class="lens" id="lens"><img src="${shotUrl(last.shot)}" alt="The final frame" width="220" height="137"><span class="loupe" id="loupe" aria-hidden="true"></span>` +
+      `<figcaption>final frame, at real size in the loupe${reduced.matches ? "" : "; move over it to read"}</figcaption></figure>` : "";
+    $("evidence").innerHTML = claim + `<section><h3>The checker</h3><div class="proof"><div><p class="verdict ${ev.passed ? "pass" : "fail"}">${ev.passed ? "PASS" : "FAIL"}</p>` +
+      `<p>${esc(ev.detail)}</p>${file}${req}</div>${lens}</div>` +
+      (wrong ? `<p class="caught">Wrong completion caught: the agent said done, the evidence says otherwise.</p>` : "") + `</section>`;
+    setupLoupe();
+  }
+  function setupLoupe() {
+    const lens = $("lens"), loupe = $("loupe");
+    if (!lens || !loupe) return;
+    const img = lens.querySelector("img");
+    // The loupe shows the screenshot at its real size, so the page's own text is readable inside it.
+    const place = (x, y) => {
+      const w = img.clientWidth, h = img.clientHeight, nw = img.naturalWidth || w * 2, nh = img.naturalHeight || h * 2;
+      loupe.style.backgroundImage = `url("${img.src}")`;
+      loupe.style.backgroundSize = `${nw}px ${nh}px`;
+      loupe.style.left = `${Math.max(0, Math.min(w - 120, x - 60))}px`;
+      loupe.style.top = `${Math.max(0, Math.min(h - 120, y - 60))}px`;
+      loupe.style.backgroundPosition = `${-(x * nw / w - 60)}px ${-(y * nh / h - 60)}px`;
+    };
+    // the still crop: near the top left of the page, where its heading and any confirmation sit
+    const still = () => place(img.clientWidth * 0.12, img.clientWidth * 0.08);
+    if (img.complete) still(); else img.addEventListener("load", still, { once: true });
+    if (reduced.matches) return;
+    lens.addEventListener("mousemove", (e) => { const b = img.getBoundingClientRect(); place(e.clientX - b.left, e.clientY - b.top); });
+    lens.addEventListener("mouseleave", still);
+  }
+  function renderStrip() {
+    S.frames = buildFrames(S.data);
+    $("strip").innerHTML = S.frames.map(frameHTML).join("");
+    $("strip-count").textContent = `${S.frames.length} frame${S.frames.length === 1 ? "" : "s"}`;
+    $("log").innerHTML = `<thead><tr><th>Step</th><th>Action</th><th>Target</th><th>Gate</th><th>Result</th><th>ms</th></tr></thead><tbody>` +
+      S.frames.map(logRow).join("") + `</tbody>`;
+    S.frames.forEach((f) => S.shown.add(f.key));
+    if (S.follow) S.current = Math.max(0, S.frames.length - 1 - (S.frames.at(-1)?.t === "next" ? 1 : 0));
+    select(S.current, false);
+  }
+  function renderRun() {
+    renderHead(); renderStatus(); renderHandoff(); renderStrip(); renderEvidence();
+  }
+  function select(i, byPerson = true) {
+    if (!S.frames.length) { $("viewer").innerHTML = ""; return; }
+    S.current = Math.max(0, Math.min(S.frames.length - 1, i));
+    if (byPerson) S.follow = S.current >= S.frames.length - 1;
+    const f = S.frames[S.current];
+    document.querySelectorAll(".frame, #log tr[data-i]").forEach((n) => n.setAttribute("aria-current", String(+n.dataset.i === S.current)));
+    const prev = S.frames.slice(0, S.current).reverse().find((x) => x.snapshot);
+    const before = prev ? prev.snapshot : null;
+    let left, right;
+    if (f.t === "open") {
+      left = `<h3>The first page, as the agent was shown it</h3><pre>${esc(f.snapshot || "")}</pre>`;
+      right = `<h3>Opened ${esc(host(f.url))}</h3>` + (f.shot ? `<img src="${shotUrl(f.shot)}" alt="The first page">` : "");
+    } else if (f.t === "api") {
+      left = `<h3>No page</h3><p>The API adapter finished the task, so the browser was never opened.</p>`;
+      right = `<h3>Route</h3><pre>${esc((parse(S.data.run.route) || []).join("\n→ "))}</pre>`;
+    } else if (f.t === "next") {
+      left = `<h3>What the agent is looking at</h3><pre>${esc(before || "")}</pre>`;
+      right = `<h3>Step ${esc(f.n)}</h3><p>${S.data.run.status === "queued" ? "Waiting for its turn." : "The agent is choosing its next action."}</p>`;
+    } else if (f.t === "handoff" && !f.s) {
+      const h = f.h || {};
+      left = `<h3>The page where it stopped</h3><pre>${esc(before || "")}</pre>`;
+      right = `<h3>Person needed: ${esc(h.title || "")}</h3><p class="gateline handoff">${esc(h.reason || "")}</p><p>${esc(h.needs || "")}</p>` +
+        (h.screenshot ? `<img src="${shotUrl(h.screenshot)}" alt="The page where it stopped">` : "");
+    } else {
+      const s = f.s, ref = s.ref ? `[${s.ref}]` : null;
+      const marked = esc(before || "(no page text)").split("\n").map((l) => (ref && l.startsWith(esc(ref)) ? `<mark>${l}</mark>` : l)).join("\n");
+      const refused = parse(s.refused) || [];
+      const gate = s.gate ? `Gate: ${GATE[s.gate] || s.gate}${s.guard ? " — " + s.guard : ""}` : s.guard ? `Gate: ${s.guard}` : (s.action === "done" || s.action === "give_up" ? "Not gated: the agent stopped acting" : "");
+      left = `<h3>What the agent saw before step ${esc(s.n)}</h3><pre>${marked}</pre>`;
+      right = `<h3>Step ${esc(s.n)}: ${esc(s.action)} ${esc(JSON.stringify(parse(s.args) || {}))}</h3>` +
+        (gate ? `<p class="gateline ${esc(s.gate || (s.guard ? "block" : ""))}">${esc(gate)}</p>` : "") +
+        (refused.length ? `<p class="gateline block">Network guard refused: ${esc(refused.join(", "))}</p>` : "") +
+        `<p>${esc(s.result || "")}</p>` + (s.screenshot ? `<img src="${shotUrl(s.screenshot)}" alt="The page after step ${esc(s.n)}">` : "");
+    }
+    $("viewer").innerHTML = `<section>${left}</section><section>${right}</section>`;
+    document.querySelector(`.frame[data-i="${S.current}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+
+  // ---- live ----------------------------------------------------------------------------------------------------
+  function closeStream() { if (S.es) { S.es.close(); S.es = null; } }
+  function stream(id) {
+    closeStream();
+    const es = new EventSource(`api/runs/${encodeURIComponent(id)}/events`);
+    S.es = es;
+    const on = (kind, fn) => es.addEventListener(kind, (e) => { if (S.data?.run.id !== id) return; fn(JSON.parse(e.data)); });
+    on("queued", () => { S.data.run.status = "queued"; renderStatus(); renderStrip(); });
+    on("running", () => { S.data.run.status = "running"; renderStatus(); renderStrip(); list(); });
+    on("route", (d) => { S.data.run.route = JSON.stringify(d.route); renderHead(); });
+    on("opened", (d) => { Object.assign(S.data.run, { start_url: d.url, start_snapshot: d.snapshot, start_screenshot: d.screenshot, run_dir: d.run_dir }); renderStrip(); });
+    on("thinking", (d) => { S.thinking = d.n; renderStatus(); renderStrip(); });
+    on("step", (s) => { if (!S.data.steps.some((x) => x.n === s.n && x.action === s.action)) S.data.steps.push(s); S.data.run.steps = s.n; renderHead(); renderStrip(); });
+    on("handoff", (h) => { S.data.run.handoff = JSON.stringify(h); renderHandoff(); renderStrip(); });
+    on("cancelling", () => { S.cancelling = true; renderStatus(); renderStrip(); });
+    on("error", (d) => { if (d && d.message) { S.data.run.error = d.message; } });
+    on("finished", (d) => { closeStream(); S.data = { ...d, live: false }; S.thinking = 0; S.cancelling = false; renderRun(); list(); });
   }
 
   async function open(id) {
-    run = await (await fetch(`api/runs/${id}`)).json();
-    document.querySelectorAll("#runs button").forEach((b) => b.setAttribute("aria-current", String(b.dataset.id === id)));
-    const r = run.run, ev = run.evidence[0] || {};
-    const route = parse(r.route) || [];
-    const evidence = parse(r.evidence) || {};
-    $("head").innerHTML = `<h2>${esc(r.goal)}</h2>
-      <div><dt>Evidence of success</dt><dd class="mono">${esc(evidence.kind)} ${esc(evidence.pattern || evidence.path || "")} ${evidence.equals != null ? "= " + esc(evidence.equals) : ""} ${evidence.bound_to ? "after " + esc(evidence.bound_to) : ""}</dd></div>
-      <div><dt>Started at</dt><dd class="mono">${esc(r.site)}</dd></div>
-      <div><dt>Model</dt><dd class="mono">${esc(r.model)}</dd></div>
-      <div><dt>Steps · cost</dt><dd class="mono">${esc(r.steps)} · ${r.cost_usd == null ? "unknown" : "$" + Number(r.cost_usd).toFixed(4)}</dd></div>
-      <div class="route" aria-label="route">${route.map((s, i) => `<span class="${i === route.length - 1 ? "on" : ""}">${esc(s)}</span>`).join("")}</div>`;
-    const steps = run.steps;
-    $("strip").innerHTML = steps.map((s, i) => {
-      const guard = s.guard && /person|cannot be undone|login|bot check|payment/.test(s.guard);
-      const shot = s.screenshot ? `<img src="shots/${encodeURI(s.screenshot)}" width="200" height="125" loading="lazy" alt="the page after step ${s.n}">`
-        : `<pre>${esc((s.snapshot || "").split("\n").slice(0, 12).join("\n"))}</pre>`;
-      return `<button type="button" class="frame${guard ? " handoff" : ""}" data-i="${i}">` +
-        (guard ? `<span class="shot">Person needed: ${esc(s.guard)}</span>` : `<span class="shot">${shot}</span>`) +
-        `<span class="edge">${String(s.n).padStart(2, "0")} ${esc(s.action)}${s.ms ? " · " + Math.round(s.ms) + " ms" : ""}</span></button>`;
-    }).join("");
-    $("log").innerHTML = `<thead><tr><th>Step</th><th>Action</th><th>Target</th><th>Result</th><th>ms</th></tr></thead><tbody>` +
-      steps.map((s, i) => {
-        const t = parse(s.target) || {};
-        return `<tr data-i="${i}" class="${s.guard ? "guard" : ""}"><td class="n">${s.n}</td><td class="mono">${esc(s.action)} ${esc(s.ref || "")}</td>` +
-          `<td>${esc(t.role ? `${t.role} "${t.name}"` : (parse(s.args) || {}).url || (parse(s.args) || {}).text || "")}</td>` +
-          `<td>${esc(s.guard || s.result || "")}</td><td class="ms">${s.ms ? Math.round(s.ms) : ""}</td></tr>`;
-      }).join("") + `</tbody>`;
-    const found = parse(ev.found) || {};
-    const wrong = r.status === "wrong_completion";
-    $("evidence").innerHTML = `<section><h3>The agent's claim</h3><p>${esc(r.outcome)}: ${esc(r.claim || "—")}</p>` +
-      (found.answer != null ? `<p class="mono">answer: ${esc(found.answer)}</p>` : "") + `</section>` +
-      `<section><h3>The checker</h3><p class="verdict ${ev.passed ? "pass" : "fail"}">${ev.passed ? "PASS" : "FAIL"}</p><p>${esc(ev.detail)}</p>` +
-      (wrong ? `<p class="caught">Wrong completion caught: the agent said done, the evidence says otherwise.</p>` : "") + `</section>`;
-    select(steps.length ? steps.length - 1 : 0);
+    closeStream();
+    let d;
+    try { d = await api(`api/runs/${encodeURIComponent(id)}`); } catch (err) {
+      showStart(); $("start-error").textContent = err.message; return;
+    }
+    $("start").hidden = true; $("run").hidden = false;
+    $("new").removeAttribute("aria-current");
+    S.data = d; S.follow = true; S.thinking = 0; S.cancelling = false; S.shown = new Set();
+    if (d.live) {  // replay the events from the start, so nothing is shown twice
+      Object.assign(d.run, { handoff: null, start_url: null, start_screenshot: null, start_snapshot: null });
+      d.steps = []; d.evidence = [];
+      renderRun(); stream(id);
+    } else {
+      S.shown = new Set(buildFrames(d).map((f) => f.key));
+      renderRun();
+    }
+    document.querySelectorAll("#runs a").forEach((a) => a.setAttribute("aria-current", String(a.dataset.id === id)));
+  }
+  function showStart() {
+    closeStream();
+    S.data = null;
+    $("run").hidden = true; $("start").hidden = false;
+    $("new").setAttribute("aria-current", "page");
+    document.querySelectorAll("#runs a").forEach((a) => a.setAttribute("aria-current", "false"));
+  }
+  function route() {
+    const h = decodeURIComponent(location.hash.slice(1));
+    if (h.startsWith("run/")) open(h.slice(4));
+    else if (!S.config.can_start && S.runs.length && h !== "start") open(S.runs[0].id);  // read-only: show the latest run
+    else showStart();
   }
 
-  function select(i) {
-    if (!run || !run.steps.length) { $("viewer").innerHTML = ""; return; }
-    current = Math.max(0, Math.min(run.steps.length - 1, i));
-    const s = run.steps[current], prev = run.steps[current - 1];
-    document.querySelectorAll(".frame, #log tr[data-i]").forEach((n) => n.setAttribute("aria-current", String(+n.dataset.i === current)));
-    const before = prev ? prev.snapshot || "" : "(the first page)";
-    const ref = s.ref ? `[${s.ref}]` : null;
-    const marked = esc(before).split("\n").map((l) => ref && l.startsWith(ref) ? `<mark>${l}</mark>` : l).join("\n");
-    $("viewer").innerHTML = `<section><h3>What the agent saw before step ${s.n}</h3><pre>${marked}</pre></section>` +
-      `<section><h3>Step ${s.n}: ${esc(s.action)} ${esc(JSON.stringify(parse(s.args) || {}))}</h3><p>${esc(s.guard || s.result || "")}</p>` +
-      (s.screenshot ? `<img src="shots/${encodeURI(s.screenshot)}" alt="the page after step ${s.n}">` : `<pre>${esc(s.snapshot || "")}</pre>`) + `</section>`;
-    document.querySelector(`.frame[data-i="${current}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  async function rerun(withSession) {
+    const r = S.data.run;
+    const agent = STAND_IN.test(r.model) ? r.model.replace(/^scripted:/, "") : r.model;
+    try {
+      const { id } = await api("api/runs", { body: { rerun: r.id, session: withSession || null, agent } });
+      location.hash = "run/" + id;
+      list();
+    } catch (err) { $("status").insertAdjacentHTML("beforeend", `<span class="err">${esc(err.message)}</span>`); }
   }
 
-  $("runs").addEventListener("click", (e) => { const b = e.target.closest("button[data-id]"); if (b) open(b.dataset.id); });
-  $("strip").addEventListener("click", (e) => { const b = e.target.closest(".frame"); if (b) select(+b.dataset.i); });
-  $("log").addEventListener("click", (e) => { const r = e.target.closest("tr[data-i]"); if (r) select(+r.dataset.i); });
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "ArrowRight") select(current + 1); else if (e.key === "ArrowLeft") select(current - 1); else return;
-    e.preventDefault();
-  });
-  list();
+  // ---- wiring ---------------------------------------------------------------------------------------------------
+  function wire() {
+    document.querySelectorAll('input[name="mode"]').forEach((i) => i.addEventListener("change", () => {
+      const goal = document.querySelector('input[name="mode"]:checked').value === "goal";
+      $("mode-set").hidden = goal; $("mode-goal").hidden = !goal;
+      if (goal) $("goal").focus();
+    }));
+    $("tasks").addEventListener("change", showTask);
+    $("goal").addEventListener("input", () => { clearTimeout(S.goalTimer); S.goalTimer = setTimeout(readGoal, 300); });
+    document.querySelectorAll("[data-goal]").forEach((b) => b.addEventListener("click", () => { $("goal").value = b.dataset.goal; S.draftTouched = false; $("g-refill").hidden = true; readGoal(); }));
+    const touched = () => { S.draftTouched = true; $("g-refill").hidden = false; };
+    ["g-start", "g-type", "g-press", "g-pattern", "g-text", "g-bound", "g-equals", "g-path", "g-value"].forEach((id) => $(id).addEventListener("input", touched));
+    ["g-session", "g-mime"].forEach((id) => $(id).addEventListener("change", touched));
+    $("g-allow").addEventListener("change", touched);
+    $("g-kind").addEventListener("change", () => { touched(); showKind(); });
+    $("g-site").addEventListener("change", () => {
+      touched();
+      const site = $("g-site").value;
+      $("g-session").disabled = !(S.config.sessions || []).includes(site);
+      if ($("g-session").disabled) $("g-session").checked = false;
+      showAllow();
+    });
+    $("g-refill").addEventListener("click", () => { S.draftTouched = false; $("g-refill").hidden = true; if (S.goalDraft) fillDraft(S.goalDraft); });
+    $("agent").addEventListener("change", () => { $("model").value = ""; showAgent(); });
+    $("start-form").addEventListener("submit", submit);
+    $("strip").addEventListener("click", (e) => { const b = e.target.closest(".frame"); if (b) select(+b.dataset.i); });
+    $("log").addEventListener("click", (e) => { const r = e.target.closest("tr[data-i]"); if (r) select(+r.dataset.i); });
+    $("prev").addEventListener("click", () => select(S.current - 1));
+    $("next").addEventListener("click", () => select(S.current + 1));
+    $("status").addEventListener("click", async (e) => {
+      if (e.target.id === "cancel") {
+        e.target.disabled = true;
+        try { await api(`api/runs/${encodeURIComponent(S.data.run.id)}/cancel`, { body: {} }); } catch (err) { e.target.insertAdjacentHTML("afterend", `<span class="err">${esc(err.message)}</span>`); }
+      } else if (e.target.id === "again") rerun(false);
+    });
+    $("handoff").addEventListener("click", (e) => { if (e.target.id === "with-session") rerun(true); });
+    document.addEventListener("keydown", (e) => {
+      if ($("run").hidden || e.altKey || e.ctrlKey || e.metaKey) return;
+      if (e.target.closest("input, textarea, select, [contenteditable]")) return;
+      if (e.key === "ArrowRight") select(S.current + 1); else if (e.key === "ArrowLeft") select(S.current - 1); else return;
+      e.preventDefault();
+      document.querySelector(`.frame[data-i="${S.current}"]`)?.focus({ preventScroll: true });
+    });
+    window.addEventListener("hashchange", route);
+  }
+
+  async function boot() {
+    try {
+      [S.config, S.tasks] = await Promise.all([api("api/config"), api("api/tasks")]);
+    } catch (err) {
+      document.querySelector("main").innerHTML = `<p class="error">${esc(err.message)}</p>`;
+      return;
+    }
+    renderConfig();
+    $("g-site").innerHTML = Object.entries(S.config.sites).filter(([k]) => k !== "outside").map(([k, v]) => `<option value="${esc(k)}">${esc(v.label)} (${esc(host(v.url))})</option>`).join("");
+    $("g-allow").innerHTML = `<span class="sub">Other demo sites it may load:</span>` + Object.entries(S.config.sites).filter(([k]) => k !== "outside")
+      .map(([k, v]) => `<label class="check"><input type="checkbox" value="${esc(k)}"> ${esc(v.label.replace(/^the /, ""))}</label>`).join("");
+    renderTasks(); renderAgents(); showKind(); wire();
+    await list();
+    route();
+  }
+  boot();
 })();
