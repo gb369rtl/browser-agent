@@ -99,3 +99,28 @@ def test_a_button_in_a_confirmation_dialog_needs_a_person():
     ok = {"role": "button", "name": "OK", "dialog": {"role": "alertdialog", "name": "Archive 4 invoices? They leave the list."}}
     d = check_action("click", {}, ok, ENV)
     assert d.verdict == "handoff" and d.kind == "irreversible" and "Archive 4 invoices" in d.reason
+
+
+# ---- frames ------------------------------------------------------------------------------------------------------
+def frame(src: str, title: str = "") -> dict:
+    from urllib.parse import urlsplit
+
+    p = urlsplit(src)
+    return {"role": "frame", "name": title, "cross_origin": True, "src": src, "origin": f"{p.scheme}://{p.netloc}"}
+
+
+def test_another_sites_frame_names_what_it_is_by_its_origin():
+    """Card forms, bot checks and sign-in often live in another site's frame, which the reader cannot read: the
+    frame's origin still says what it is."""
+    url = "http://127.0.0.1:8102/checkout"
+    pay = stop_for('[e4] frame ""', url, ENV, {"e4": frame("https://js.stripe.com/v3/elements-inner-card.html")})
+    assert pay.verdict == "handoff" and pay.kind == "payment" and "https://js.stripe.com" in pay.reason and "frame" in pay.reason
+    bot = stop_for('[e4] frame ""', url, ENV, {"e4": frame("https://challenges.cloudflare.com/cdn-cgi/challenge-platform/turnstile")})
+    assert bot.kind == "bot_check" and "challenges.cloudflare.com" in bot.reason
+    recaptcha = stop_for("", url, ENV, {"e4": frame("https://www.google.com/recaptcha/api2/anchor?k=x")})
+    assert recaptcha.kind == "bot_check"
+    sso = stop_for("", url, ENV, {"e4": frame("https://accounts.google.com/gsi/iframe/select")})
+    assert sso.kind == "login" and "accounts.google.com" in sso.reason
+    titled = stop_for("", url, ENV, {"e4": frame("http://127.0.0.1:8109/card-widget", "Card details")})
+    assert titled.kind == "payment" and "http://127.0.0.1:8109" in titled.reason
+    assert stop_for("", url, ENV, {"e4": frame("https://www.youtube.com/embed/x", "Product video")}).verdict == "allow"

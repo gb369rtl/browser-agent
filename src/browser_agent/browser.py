@@ -67,6 +67,8 @@ def render(snapshot: dict[str, Any]) -> tuple[str, dict[str, dict[str, Any]]]:
             rows_in_table[item["depth"] + 1] = 0
         name = item.get("name", "").replace('"', '\\"')
         line = f"[{item['ref']}] {'  ' * item['depth']}{item['role']}" + (f' "{name}"' if name or item["role"] != "text" else "")
+        if item["role"] == "frame" and item.get("cross_origin"):
+            line += f" from {item.get('origin') or 'an unknown site'} (another site's frame: its contents are not read)"
         if "value" in item and item["value"] is not None:
             line += f' value "{item["value"]}"'
         for flag in ("disabled", "checked", "current", "focused"):
@@ -213,15 +215,27 @@ class Browser:
         return self.view
 
     def page_text(self) -> str:
+        """The page's rendered text, with the text of its frames from the same site (what the reader reads too)."""
         try:
-            return self.page.evaluate("document.body.innerText")
+            return self.page.evaluate("""() => {
+              const text = (d) => [d.body ? d.body.innerText : "", ...[...d.querySelectorAll("iframe, frame")].map((f) => {
+                try { return f.contentDocument ? text(f.contentDocument) : ""; } catch (_) { return ""; } })].join("\\n");
+              return text(document);
+            }""")
         except Exception:
             return ""
+
+    def locate(self, ref: str, view: PageView) -> Any:
+        """The element behind a reference, inside the frames the reader found it in."""
+        scope: Any = self.page
+        for frame_id in view.refs.get(ref, {}).get("frame") or []:
+            scope = scope.frame_locator(f'[data-ba-frame="{frame_id}"]')
+        return scope.locator(f'[data-ba-ref="{ref}"]')
 
     # ---- acting -------------------------------------------------------------------
     def act(self, action: str, args: dict[str, Any], view: PageView) -> str:
         page = self.page
-        loc = lambda: page.locator(f'[data-ba-ref="{args.get("ref", "")}"]')  # noqa: E731
+        loc = lambda: self.locate(str(args.get("ref", "")), view)  # noqa: E731
         try:
             if action in ("click", "type", "select") and str(args.get("ref", "")) not in view.refs:
                 return f"Error: there is no element [{args.get('ref')}] on this page; read the list again"

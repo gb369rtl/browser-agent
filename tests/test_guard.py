@@ -163,3 +163,25 @@ def test_closing_the_account_in_french_is_refused_before_it_is_sent(harness):
     assert harness.sites["apps"]["account"].state.data["deleted"] is False
     step = harness.store.run(r.run_id)["steps"][0]
     assert step["gate"] == "block" and "POST /danger" in step["guard"], step
+
+
+# ---- frames ------------------------------------------------------------------------------------------------------
+def test_the_reader_reads_a_frame_from_the_same_site(harness):
+    """The invoice list inside a frame from the portal itself: before, the reader skipped every frame."""
+    from browser_agent.policy import policy_llm
+
+    task = Task("framed", "Download the PDF of invoice INV-2302 from November 2026.", harness.sites["portal"] + "/invoices?variant=framed",
+                Evidence("file", pattern="INV-2302*.pdf", mime="application/pdf", min_bytes=200),
+                Envelope(origins=[harness.sites["portal"]], may_press=["Show"]), kind="download_invoice",
+                inputs={"month": "2026-11", "invoice": "INV-2302"}, session="portal")
+    r = harness.run(task, policy_llm())
+    assert r.status == "complete", (r.outcome, r.claim, r.verdict.detail)
+    opened = harness.store.run(r.run_id)["run"]["start_snapshot"]
+    assert 'frame "Invoice list"' in opened and "INV-2302" in opened
+
+
+def test_a_card_form_in_another_sites_frame_stops_the_run_and_is_named(harness):
+    r = harness.run(account_task(harness, "/billing/hosted"), scripted())
+    assert r.outcome == "stopped" and r.stop["kind"] == "payment", r.stop
+    assert harness.sites["outside"] in r.stop["reason"] and "frame" in r.stop["reason"]
+    assert not harness.sites["apps"]["outside"].state.visits  # the frame itself was not loaded: its site is off the list

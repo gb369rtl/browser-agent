@@ -39,7 +39,7 @@ def demo_sites(ports: dict[str, int] | None = None, host: str = "127.0.0.1") -> 
     the browser use, always name 127.0.0.1: the browser runs on the same machine as the sites."""
     chosen = {name: (ports or {}).get(name) or free_port() for name in ("portal", "account", "reports", "outside")}
     outside = f"http://127.0.0.1:{chosen['outside']}"
-    apps = {"portal": portal.make(outside), "account": account.make(), "reports": reports.make(), "outside": reports.make_outside()}
+    apps = {"portal": portal.make(outside), "account": account.make(outside), "reports": reports.make(), "outside": reports.make_outside()}
     servers, threads, urls = [], [], {}
     for name, app in apps.items():
         port = chosen[name]
