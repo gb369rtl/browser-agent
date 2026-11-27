@@ -286,3 +286,14 @@ def test_a_run_resumed_after_an_action_gives_the_model_that_actions_result(tmp_p
         last = llm.requests[-1].messages[-1]
         assert isinstance(last, ToolResultsMessage) and last.results[0].call_id == r.paused.pending[0].id
         assert "A person took over here" in last.results[0].content and again.steps == 2 and again.run_id == r.run_id
+
+
+def test_a_run_nobody_resumes_lets_its_cookies_go(console, monkeypatch):
+    client, runner, _ = console
+    run_id = start(client, task_id="invoice-no-session")
+    follow(client, run_id)
+    assert run_id in runner.paused
+    monkeypatch.setattr(runner, "PAUSE_TTL", 0)
+    runner._prune()
+    assert run_id not in runner.paused and client.get(f"/api/runs/{run_id}").json()["resumable"] is None
+    assert client.post(f"/api/runs/{run_id}/resume", json={"how": "session"}).status_code == 409
