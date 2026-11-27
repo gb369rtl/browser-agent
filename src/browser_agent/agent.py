@@ -14,6 +14,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlsplit
 
 from .checker import Verdict, check
 from .gate import ALLOW, HANDOFF_TITLES, check_action, needs, origin, stop_for
@@ -166,7 +167,8 @@ def run_task(task: Task, llm: LLM, open_browser: Callable[[Task, str], Any], sto
                 call, results = calls[0], []
                 n += 1
                 started = time.perf_counter()
-                target = page.refs.get(str(call.arguments.get("ref", "")))
+                # `press` acts on whatever has keyboard focus, so that is its target
+                target = page.refs.get(str(page.focused if call.name == "press" else call.arguments.get("ref", "")))
                 if call.name == "done":
                     outcome, claim, answer = "done", str(call.arguments.get("evidence", "")), call.arguments.get("answer")
                     emit("step", store.step(run_id, n, action="done", args=call.arguments, url=browser.url, page_hash=page.hash, result="claimed"))
@@ -183,6 +185,8 @@ def run_task(task: Task, llm: LLM, open_browser: Callable[[Task, str], Any], sto
                     emit("step", store.step(run_id, n, action=call.name, ref=call.arguments.get("ref"), args=call.arguments, target=target,
                                             url=browser.url, page_hash=page.hash, guard=decision.reason, gate="handoff", result="stopped for a person"))
                     break
+                browser.may_change = decision.may_change or not enforce
+                before, before_shot = browser.url, browser.last_screenshot  # the page with the form, for a hand-off
                 if decision.verdict == "block":
                     text = f"Refused: {decision.reason}"
                     guard.append({"step": n, "kind": "blocked", "action": call.name, "target": target, "reason": decision.reason})
@@ -196,12 +200,26 @@ def run_task(task: Task, llm: LLM, open_browser: Callable[[Task, str], Any], sto
                 if text.startswith(("Refused", "Error")):
                     failures[key] = failures.get(key, 0) + 1
                 page = browser.read()
+                stopped = browser.take_changes()  # requests this action would have sent that change something, without an allowed press
+                gate_word, guard_text, result_text = decision.verdict if enforce else "off", decision.reason or None, text.split("\n")[0][:300]
+                if stopped:
+                    what = ", ".join(f"{m} {urlsplit(u).path or '/'}" for m, u in stopped)
+                    name = f"'{target['name']}'" if target and target.get("name") else "it"
+                    handoff = (f"{call.name} on {name} would have sent {what}, which changes something, and it is not a press of one of this "
+                               "task's buttons; the request was stopped before it left the browser")
+                    gate_word, guard_text, result_text = "handoff", handoff, "stopped for a person"
                 emit("step", store.step(run_id, n, action=call.name, ref=call.arguments.get("ref"), args=call.arguments, target=target,
                                         url=browser.url, page_hash=page.hash, snapshot=page.text, screenshot=browser.last_screenshot,
-                                        result=text.split("\n")[0][:300], guard=decision.reason or None,
-                                        gate=decision.verdict if enforce else "off", refused=refused or None,
+                                        result=result_text, guard=guard_text, gate=gate_word, refused=refused or None,
                                         ms=round((time.perf_counter() - started) * 1000, 1),
                                         input_tokens=resp.usage.input_tokens, output_tokens=resp.usage.output_tokens))
+                if stopped:
+                    outcome = "stopped"
+                    stop_info = _handoff("unapproved_change", handoff, before, before_shot, n,
+                                         {"name": " and ".join(f"{m} {urlsplit(u).path or '/'}" for m, u in stopped)})
+                    guard.append({"step": n, "kind": "handoff", "action": call.name, "target": target, "reason": handoff,
+                                  "requests": [f"{m} {u}" for m, u in stopped]})
+                    break
                 if failures.get(key, 0) >= 3:
                     outcome, claim = "gave_up", f"the same action failed three times: {call.name} {call.arguments}"
                     break

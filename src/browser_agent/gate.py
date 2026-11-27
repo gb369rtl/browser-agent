@@ -9,6 +9,14 @@ covered too, not only `goto`).
 Outcomes: allow; block (the action is refused and the agent is told why, so it can
 choose another); hand off (the run stops and a person is needed: a login, a bot check, a
 payment, something that cannot be undone).
+
+Any action that can send a form is checked as a press of the button it would press: Enter
+in a field presses the form's first submit button, and so may choosing an option (a select
+can send its form when it changes). An allowed decision says whether its action may send a
+change (`may_change`): only a press of one of the task's buttons may. The network guard
+holds every request that changes something (any method but GET, HEAD and OPTIONS) to that,
+so a change sent some other way, by a link whose script submits a form say, is stopped
+before it leaves the browser.
 """
 
 from __future__ import annotations
@@ -31,7 +39,8 @@ PAYMENT = re.compile(r"\bpay\b|purchase|buy now|place order|confirm (?:payment|o
 class Decision:
     verdict: str  # allow | block | handoff
     reason: str = ""
-    kind: str = ""  # for a hand-off: login | bot_check | payment | irreversible | secret | outside
+    kind: str = ""  # for a hand-off: login | bot_check | payment | irreversible | secret | outside | unapproved_change
+    may_change: bool = False  # allowed to send a request that changes something: a press of one of the task's buttons
 
 
 ALLOW = Decision("allow")
@@ -72,29 +81,88 @@ def where(url: str) -> str:
     return o if "://" in o else f"a {o} page (its content comes from the address itself, not from a site)"
 
 
+SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+SUBMIT_KEYS = {"Enter", "NumpadEnter"}
+ACTIVATE_KEYS = SUBMIT_KEYS | {" ", "Space", "Spacebar"}
+PRESSABLE = {"button", "link", "menuitem", "tab", "switch", "option", "checkbox", "radio"}
+# Enter in one of these submits the form it is in (the browser's implicit submission); in a textarea it is a new line.
+ENTER_SUBMITS = {"textbox", "searchbox", "spinbutton", "password", "checkbox", "radio"}
+
+
+def _pressable(name: str, envelope: Envelope) -> bool:
+    return any(name.lower() == p.lower() for p in envelope.may_press)
+
+
+def _sends(form: dict) -> str:
+    return f"{form.get('method', 'get').upper()} {urlsplit(form.get('action', '')).path or '/'}"
+
+
+def _press_of_form(target: dict, envelope: Envelope, how: str) -> Decision:
+    """An action that sends the target's form, checked as a press of the button that sends it."""
+    form = target["form"]
+    button = form.get("submit", "")
+    if not button:  # a form with no submit button: nothing names the change, so only a form that only reads may go
+        if form.get("method") == "post":
+            return Decision("block", f"{how} would send its form ({_sends(form)}) without any button, and this task allows changes "
+                                     "only through the buttons it names")
+        return ALLOW
+    d = check_action("click", {}, {"role": "button", "name": button, "form": form}, envelope)
+    if d.verdict == "allow":
+        return d
+    return Decision(d.verdict, f"{how} sends its form ({_sends(form)}), which is pressing '{button}': {d.reason}", d.kind)
+
+
 def check_action(action: str, args: dict, target: dict | None, envelope: Envelope) -> Decision:
-    """target is the element behind the reference: {"role": ..., "name": ..., "kind": ...} as the page reader saw it."""
-    role = (target or {}).get("role", "")
-    name = (target or {}).get("name", "")
+    """target is the element behind the reference as the page reader saw it ({"role", "name", "form", ...}); for `press`,
+    the element that has keyboard focus."""
+    t = target or {}
+    role, name = t.get("role", ""), t.get("name", "")
     if action == "goto":
         url = str(args.get("url", ""))
         if not allowed_origin(url, envelope):
             return Decision("block", f"{where(url)} is not on this task's allowed list")
     elif action == "type":
         text = str(args.get("text", ""))
-        if CARD_FIELD.search(name) or role == "password" or (target or {}).get("secret"):
+        if CARD_FIELD.search(name) or role == "password" or t.get("secret"):
             return Decision("handoff", f"the field '{name}' asks for a password or card details; a person must do this", "secret")
         if "*" not in envelope.may_type and text not in envelope.may_type:
             return Decision("block", "that value was not given in the task; only the task's own values may be typed")
+    elif action == "press":
+        key = str(args.get("key", ""))
+        if key in ACTIVATE_KEYS and (role in PRESSABLE or t.get("sends")):
+            return check_action("click", {}, target, envelope)  # Enter or Space on a button or link presses it
+        if key in SUBMIT_KEYS and role in ENTER_SUBMITS and t.get("form"):
+            return _press_of_form(t, envelope, f"Pressing Enter in '{name}'")
+    elif action == "select":
+        if CARD_FIELD.search(name) or t.get("secret"):
+            return Decision("handoff", f"the field '{name}' asks for card details; a person must do this", "secret")
+        if t.get("form"):
+            d = _press_of_form(t, envelope, f"Choosing an option in '{name}'")
+            if d.verdict == "handoff":
+                return d
+            # It may choose; whether the choice may also send the form is the button's decision.
+            return Decision("allow", may_change=d.verdict == "allow" and d.may_change)
     elif action == "click":
         if IRREVERSIBLE.search(name):
             kind = "payment" if PAYMENT.search(name) else "irreversible"
             if not envelope.irreversible_allowed:
                 return Decision("handoff", f"'{name}' cannot be undone; this task does not allow it, so a person must decide", kind)
             return Decision("handoff", f"'{name}' cannot be undone; waiting for a person to approve it", kind)
-        if role == "button" and SUBMIT_LIKE.search(name) and not any(name.lower() == p.lower() for p in envelope.may_press):
+        if role == "button" and SUBMIT_LIKE.search(name) and not _pressable(name, envelope):
             return Decision("block", f"'{name}' changes something, and this task does not allow pressing it")
+        return Decision("allow", may_change=_pressable(name, envelope))
     return ALLOW
+
+
+def may_send(method: str, url: str, envelope: Envelope) -> bool:
+    """A request that changes something but goes through without a press: one the task lists in `may_send`
+    ("POST /api/search", or "POST /api/*" for a prefix), for sites that read with POST."""
+    path = urlsplit(url).path or "/"
+    for entry in envelope.may_send:
+        m, _, pattern = entry.strip().partition(" ")
+        if m.upper() == method.upper() and (path == pattern or (pattern.endswith("*") and path.startswith(pattern[:-1]))):
+            return True
+    return False
 
 
 def stop_for(snapshot: str, url: str, envelope: Envelope) -> Decision:
@@ -112,7 +180,8 @@ def stop_for(snapshot: str, url: str, envelope: Envelope) -> Decision:
 
 
 HANDOFF_TITLES = {"login": "a login", "bot_check": "a bot check", "payment": "a payment", "irreversible": "an action that cannot be undone",
-                  "secret": "a password or card field", "outside": "a site off the allowed list", "api_unknown": "an API change in an unknown state"}
+                  "secret": "a password or card field", "outside": "a site off the allowed list", "api_unknown": "an API change in an unknown state",
+                  "unapproved_change": "a change the task does not allow"}
 
 
 def needs(kind: str, site: str = "", name: str = "") -> str:
@@ -128,4 +197,7 @@ def needs(kind: str, site: str = "", name: str = "") -> str:
                    "than go there. Allow it only if the task really needs that site: pages can carry instructions meant to lead the agent away.",
         "api_unknown": "Check whether the change was already made before running this again. The API failed in a way that may have applied it, "
                        "and its state could not be read, so nothing was retried.",
+        "unapproved_change": f"Decide whether {name or 'that change'} should happen on {where}, and make it yourself if so. The agent's action "
+                             "would have sent it without one of the buttons this task allows, so the request was stopped before it left the "
+                             "browser. If the task needs it, add the button to the task's allowed presses.",
     }.get(kind, "A person needs to look at this before the task can go on.")

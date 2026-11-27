@@ -48,6 +48,22 @@
     return clean(el.innerText || el.textContent || el.getAttribute("title")).slice(0, maxText);
   };
 
+  // A form control carries its form: how and where the form sends, and the button Enter would press (the form's first
+  // submit button). The gate uses this, so Enter in a field or a change to a select gets the same check as that button.
+  const isSubmit = (c) => (c.tagName === "BUTTON" && (c.getAttribute("type") || "submit").toLowerCase() === "submit") ||
+    (c.tagName === "INPUT" && ["submit", "image"].includes((c.getAttribute("type") || "").toLowerCase()));
+  const controlName = (c) => clean(c.getAttribute("aria-label") || (c.tagName === "INPUT" ? c.value || c.getAttribute("alt") || "Submit" : c.innerText || c.textContent));
+  const forms = new Map();
+  const formOf = (el) => {
+    const f = el.form;
+    if (!f || !["INPUT", "SELECT", "TEXTAREA", "BUTTON"].includes(el.tagName)) return undefined;
+    if (!forms.has(f)) {
+      const first = [...f.elements].find(isSubmit);
+      forms.set(f, { method: (f.method || "get").toLowerCase(), action: f.action, submit: first ? controlName(first) : "" });
+    }
+    return forms.get(f);
+  };
+
   document.querySelectorAll("[data-ba-ref]").forEach((n) => n.removeAttribute("data-ba-ref"));
   const out = [];
   let n = 0;
@@ -70,6 +86,13 @@
         if (role === "heading") item.level = +(el.getAttribute("aria-level") || el.tagName.slice(1)) || undefined;
         if (role === "link") item.href = el.getAttribute("href");
         if (role === "password" || (el.getAttribute("autocomplete") || "").startsWith("cc-")) item.secret = true;
+        const form = formOf(el);
+        if (form) {
+          item.form = form;
+          if (isSubmit(el)) item.sends = { method: (el.hasAttribute("formmethod") ? el.formMethod : form.method).toLowerCase(),
+            action: el.hasAttribute("formaction") ? el.formAction : form.action };
+        }
+        if (el === document.activeElement) item.focused = true;
         out.push(item);
         next = depth + 1;
         if (["heading", "link", "button", "img"].includes(role)) return;   // their text is their name; cells and paragraphs may hold links
@@ -78,5 +101,6 @@
     for (const child of el.children) walk(child, next);
   };
   walk(document.body, 0);
-  return { title: document.title, url: location.href, items: out, text: clean(document.body.innerText).slice(0, 20000) };
+  return { title: document.title, url: location.href, items: out, text: clean(document.body.innerText).slice(0, 20000),
+    focused: out.find((i) => i.focused)?.ref || null };
 }
