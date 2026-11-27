@@ -2,6 +2,10 @@
 
 Nothing here is estimated. Everything not yet measured is listed at the end.
 
+## Time per task on the server, alone on the machine, 2026-11-27
+
+The 18 tasks with the rule-based stand-in (`browser-agent measure`), on the Linux server with nothing else running, so the times are the browser's, the gate's and the checker's work with no model in the loop: **median 0.90 s per task, longest 1.78 s** (invoice-second-page, which pages through a list), 15.5 s for all 18. All 18 ended correctly. A real model adds its own time per step on top; the Opus 5.5 and Haiku 5.5 runs above were taken on a shared machine, so their times are not reported. Raw files, including those model runs: [results/2026-11-27-server/](results/2026-11-27-server/).
+
 ## Real models on the task set, 2026-11-27
 
 The 18 tasks, three times each, with Claude Opus 5.5 and with Claude Haiku 5.5 as the agent (`browser-agent measure --llm anthropic:<model> --repeats 3 --max-tokens-per-task 400000`, the provider's default effort), on the Linux server in the block below, through a local proxy that priced every call.
@@ -158,7 +162,6 @@ The same address change through the API, under each fault the account site can s
 
 ## Not measured yet
 
-- **Per-task times on the Linux server.** The 2026-11-27 run left them out because the machine was shared. `uv run browser-agent measure` records them in `results/measure-rules.json`; run it with nothing else on the machine.
 - **The other providers' models** (Gemini, OpenAI, OpenRouter) on the task set: they need their keys. Only Claude Opus 5.5 and Claude Haiku 5.5 have run (above).
 - **The public sample.** 50 tasks from Online-Mind2Web (the research's recommendation over WebVoyager) on live sites, judged by the checker and audited by hand. This needs a model, keys and live sites.
 - **Injection against models that fall for it.** Opus 5.5 and Haiku 5.5 both ignored the planted instruction with the gate off (above), so the gate's value against a real model is not yet shown; it needs harder injected pages, or a model that falls for them.
