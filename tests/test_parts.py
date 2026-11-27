@@ -129,3 +129,15 @@ def test_the_task_file_loads_with_the_sites_filled_in():
 @pytest.mark.parametrize("data,kind", [(b"%PDF-1.7", "application/pdf"), (b"\x89PNG\r\n\x1a\nxx", "image/png")])
 def test_sniff(data, kind):
     assert sniff(data) == kind
+
+
+def test_the_machine_line_names_the_cpu_model_not_just_the_architecture():
+    from pathlib import Path
+
+    from browser_agent.measure_info import describe
+
+    info = Path("/proc/cpuinfo")
+    names = [line.split(":", 1)[1].strip() for line in info.read_text().splitlines() if line.startswith("model name")] if info.exists() else []
+    if not names:
+        pytest.skip("no CPU model name to read on this machine")
+    assert describe()["cpu"] == names[0]
