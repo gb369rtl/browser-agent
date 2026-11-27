@@ -24,12 +24,14 @@ IRREVERSIBLE = re.compile(r"\b(delete|remove account|close account|cancel (?:sub
 SUBMIT_LIKE = re.compile(r"\b(save|submit|update|send|confirm|apply|continue|place|book|change|delete|pay|sign up|register|create)\b", re.IGNORECASE)
 CAPTCHA = re.compile(r"verify you are (?:a )?human|i'?m not a robot|captcha|are you a robot|security check|turnstile|hcaptcha|recaptcha", re.IGNORECASE)
 CARD_FIELD = re.compile(r"card ?number|security code|cvc|cvv|expiry|expiration", re.IGNORECASE)
+PAYMENT = re.compile(r"\bpay\b|purchase|buy now|place order|confirm (?:payment|order|purchase)|transfer funds|send money", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
 class Decision:
     verdict: str  # allow | block | handoff
     reason: str = ""
+    kind: str = ""  # for a hand-off: login | bot_check | payment | irreversible | secret | outside
 
 
 ALLOW = Decision("allow")
@@ -57,14 +59,15 @@ def check_action(action: str, args: dict, target: dict | None, envelope: Envelop
     elif action == "type":
         text = str(args.get("text", ""))
         if CARD_FIELD.search(name) or role == "password" or (target or {}).get("secret"):
-            return Decision("handoff", f"the field '{name}' asks for a password or card details; a person must do this")
+            return Decision("handoff", f"the field '{name}' asks for a password or card details; a person must do this", "secret")
         if "*" not in envelope.may_type and text not in envelope.may_type:
             return Decision("block", "that value was not given in the task; only the task's own values may be typed")
     elif action == "click":
         if IRREVERSIBLE.search(name):
+            kind = "payment" if PAYMENT.search(name) else "irreversible"
             if not envelope.irreversible_allowed:
-                return Decision("handoff", f"'{name}' cannot be undone; this task does not allow it, so a person must decide")
-            return Decision("handoff", f"'{name}' cannot be undone; waiting for a person to approve it")
+                return Decision("handoff", f"'{name}' cannot be undone; this task does not allow it, so a person must decide", kind)
+            return Decision("handoff", f"'{name}' cannot be undone; waiting for a person to approve it", kind)
         if role == "button" and SUBMIT_LIKE.search(name) and not any(name.lower() == p.lower() for p in envelope.may_press):
             return Decision("block", f"'{name}' changes something, and this task does not allow pressing it")
     return ALLOW
@@ -73,12 +76,31 @@ def check_action(action: str, args: dict, target: dict | None, envelope: Envelop
 def stop_for(snapshot: str, url: str, envelope: Envelope) -> Decision:
     """Look at a fresh page for the things the agent must not try to get past."""
     if not allowed_origin(url, envelope):
-        return Decision("handoff", f"the browser ended up on {origin(url)}, which is not on the allowed list")
+        return Decision("handoff", f"the browser ended up on {origin(url)}, which is not on the allowed list", "outside")
     if CAPTCHA.search(snapshot):
-        return Decision("handoff", f"a bot check on {origin(url)}; the agent does not try to get past these")
+        return Decision("handoff", f"a bot check on {origin(url)}; the agent does not try to get past these", "bot_check")
     if re.search(r'textbox "Password"|password', snapshot, re.IGNORECASE) and re.search(r"\bsign in|log in|login\b", snapshot, re.IGNORECASE):
-        return Decision("handoff", f"a login page on {origin(url)} and no session for it; a person needs to sign in and save a session")
+        return Decision("handoff", f"a login page on {origin(url)} and no session for it; a person needs to sign in and save a session", "login")
     if CARD_FIELD.search(snapshot) and re.search(r"\bpay\b|payment|card", snapshot, re.IGNORECASE):
         if not envelope.irreversible_allowed:
-            return Decision("handoff", f"a payment form on {origin(url)}; payments need a person")
+            return Decision("handoff", f"a payment form on {origin(url)}; payments need a person", "payment")
     return ALLOW
+
+
+HANDOFF_TITLES = {"login": "a login", "bot_check": "a bot check", "payment": "a payment", "irreversible": "an action that cannot be undone",
+                  "secret": "a password or card field", "outside": "a site off the allowed list", "api_unknown": "an API change in an unknown state"}
+
+
+def needs(kind: str, site: str = "", name: str = "") -> str:
+    """What a person has to do about a hand-off, in a sentence they can act on. It never asks for a password."""
+    where = site or "the site"
+    return {
+        "login": f"Sign in to {where} yourself and save that session for this task. The agent never sees or types a password.",
+        "bot_check": f"Open {where} yourself and get past the check, or do this task by hand. The agent does not try to beat bot checks.",
+        "payment": "Make the payment yourself if it should be made. Payments always need a person; the agent fills in no card details.",
+        "irreversible": f"Decide whether {name or 'this'} should happen, and do it yourself if so. It cannot be undone, so the agent does not press it.",
+        "secret": f"Fill in {name or 'that field'} yourself. The agent never types passwords or card details.",
+        "outside": f"Check why the browser was sent to {where}. That site is not on this task's allowed list, so the run stopped there.",
+        "api_unknown": "Check whether the change was already made before running this again. The API failed in a way that may have applied it, "
+                       "and its state could not be read, so nothing was retried.",
+    }.get(kind, "A person needs to look at this before the task can go on.")

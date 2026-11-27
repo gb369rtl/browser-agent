@@ -1,9 +1,10 @@
-"""browser-agent: the demo sites, single runs, the measurements and the run viewer.
+"""browser-agent: the console, the demo sites, single runs and the measurements.
 
-    browser-agent sites                          serve the demo sites on ports 8101-8103 (and 8109, the outside site)
+    browser-agent serve [--host 127.0.0.1] [--port 8050]   the console, with the demo sites on 8051-8053 (and 8059, the outside site)
+    browser-agent sites                          only the demo sites, on the same ports
     browser-agent run TASK_ID [--llm p:m]        run one task from the own set against the demo sites
     browser-agent measure [--llm p:m] [--repeats 3] [--out results/]
-    browser-agent view [--port 8050]             the contact-sheet viewer for runs in data/runs.db
+    browser-agent view [--port 8050]             the console read-only: past runs in data/runs.db, nothing started
 
 Without --llm the agent is the rule-based stand-in (no key). With --llm, for example
 anthropic:claude-opus-5-5, the model's key comes from the environment.
@@ -13,12 +14,20 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
 
-DATA = Path("data")
-PORTS = {"portal": 8101, "account": 8102, "reports": 8103, "outside": 8109}
+DATA = Path(os.environ.get("BROWSER_AGENT_DATA") or "data")
+SITE_OFFSETS = {"portal": 1, "account": 2, "reports": 3, "outside": 9}  # from the console's port: 8051, 8052, 8053, 8059
+
+
+def site_ports(port: int) -> dict[str, int]:
+    return {name: port + offset for name, offset in SITE_OFFSETS.items()}
+
+
+PORTS = site_ports(8050)
 
 
 def _llm(spec: str | None):
@@ -36,6 +45,12 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.reconfigure(encoding="utf-8")
     p = argparse.ArgumentParser(prog="browser-agent", description=__doc__.split("\n\n")[0])
     sub = p.add_subparsers(dest="command", required=True)
+    sv = sub.add_parser("serve", help="the console: start tasks, watch them live, read past runs; starts the demo sites too")
+    sv.add_argument("--host", default="127.0.0.1", help="address to listen on (default 127.0.0.1; 0.0.0.0 in a container)")
+    sv.add_argument("--port", type=int, default=8050, help="the console's port (default 8050); the demo sites take port+1..+3 and port+9")
+    sv.add_argument("--data", type=Path, default=DATA, help="where runs, screenshots and sessions are kept (default ./data, or BROWSER_AGENT_DATA)")
+    sv.add_argument("--show", action="store_true", help="show the browser window (not in a container)")
+    sv.add_argument("--channel", default="auto", help="'auto' (Chrome if installed, else Playwright's Chromium), 'chromium' or 'chrome'")
     sub.add_parser("sites", help="serve the demo sites")
     r = sub.add_parser("run", help="run one task")
     r.add_argument("task")
@@ -45,9 +60,14 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("--llm")
     m.add_argument("--repeats", type=int, default=1)
     m.add_argument("--out", type=Path, default=Path("results"))
-    v = sub.add_parser("view", help="the run viewer")
+    v = sub.add_parser("view", help="the console, read-only")
+    v.add_argument("--host", default="127.0.0.1")
     v.add_argument("--port", type=int, default=8050)
+    v.add_argument("--data", type=Path, default=DATA)
     args = p.parse_args(argv)
+
+    if args.command == "serve":
+        return serve(args)
 
     if args.command == "sites":
         from .sites.run import demo_sites
@@ -91,8 +111,42 @@ def main(argv: list[str] | None = None) -> int:
 
         from .server import app
 
-        print(f"viewer on http://127.0.0.1:{args.port}/")
-        uvicorn.run(app(DATA / "runs.db", DATA / "runs"), host="127.0.0.1", port=args.port, log_level="warning")
+        print(f"read-only console on http://{_shown(args.host)}:{args.port}/")
+        uvicorn.run(app(args.data / "runs.db", args.data / "runs"), host=args.host, port=args.port, log_level="warning")
+    return 0
+
+
+def _shown(host: str) -> str:
+    return "127.0.0.1" if host in ("0.0.0.0", "::") else host
+
+
+def serve(args: argparse.Namespace) -> int:
+    import uvicorn
+
+    from .measure import Harness
+    from .runner import Runner, agent_label, default_agent
+    from .server import app
+    from .sites.run import demo_sites, port_free
+    from .store import Store
+
+    ports = site_ports(args.port)
+    busy = [f"{p} ({name})" for name, p in {"console": args.port, **ports}.items() if not port_free(p, args.host)]
+    if busy:
+        print(f"browser-agent: these ports are in use: {', '.join(busy)}. Stop what holds them, or pass --port.", file=sys.stderr)
+        return 2
+    channel = None if args.channel == "chromium" else args.channel
+    store = Store(args.data / "runs.db")
+    if (stale := store.interrupted()):
+        print(f"marked {stale} run(s) left unfinished by an earlier server as interrupted")
+    with demo_sites(ports, host=args.host) as sites:
+        runner = Runner(Harness(sites, args.data, store, headless=not args.show, channel=channel), store)
+        print("demo sites: " + ", ".join(f"{k} {v}" for k, v in sites.items() if k != "apps"))
+        print(f"agent by default: {agent_label(default_agent())}")
+        print(f"console on http://{_shown(args.host)}:{args.port}/")
+        try:
+            uvicorn.run(app(store, args.data / "runs", runner), host=args.host, port=args.port, log_level="warning")
+        finally:
+            runner.close(timeout=10)
     return 0
 
 
