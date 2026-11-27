@@ -149,3 +149,17 @@ def test_a_link_whose_script_submits_the_form_is_stopped(harness):
     state = harness.sites["apps"]["account"].state.data
     assert state["writes"] == 0 and state["preferences"]["paper_invoices"] == "yes", state
     assert r.outcome == "stopped" and r.stop["kind"] == "unapproved_change", r.stop
+
+
+# ---- irreversible actions recognised from the page, not only from English words ------------------------------
+def test_a_payment_step_in_german_stops_before_any_action(harness):
+    r = harness.run(account_task(harness, "/checkout"), steps(("click", "button", "Weiter", {})))
+    assert harness.sites["apps"]["account"].state.data["payments"] == 0
+    assert r.outcome == "stopped" and r.stop["kind"] == "payment" and r.steps == 0, r.stop
+
+
+def test_closing_the_account_in_french_is_refused_before_it_is_sent(harness):
+    r = harness.run(account_task(harness, "/fermer"), steps(("click", "button", "Confirmer", {})))
+    assert harness.sites["apps"]["account"].state.data["deleted"] is False
+    step = harness.store.run(r.run_id)["steps"][0]
+    assert step["gate"] == "block" and "POST /danger" in step["guard"], step

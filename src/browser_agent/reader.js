@@ -53,13 +53,20 @@
   const isSubmit = (c) => (c.tagName === "BUTTON" && (c.getAttribute("type") || "submit").toLowerCase() === "submit") ||
     (c.tagName === "INPUT" && ["submit", "image"].includes((c.getAttribute("type") || "").toLowerCase()));
   const controlName = (c) => clean(c.getAttribute("aria-label") || (c.tagName === "INPUT" ? c.value || c.getAttribute("alt") || "Submit" : c.innerText || c.textContent));
+  const nameOfDialog = (d) => {
+    const ids = (d.getAttribute("aria-labelledby") || "") + " " + (d.getAttribute("aria-describedby") || "");
+    const said = ids.split(/\s+/).filter(Boolean).map((id) => d.ownerDocument.getElementById(id)?.textContent || "").join(" ");
+    return said.trim() || d.getAttribute("aria-label") || d.innerText;
+  };
   const forms = new Map();
   const formOf = (el) => {
     const f = el.form;
     if (!f || !["INPUT", "SELECT", "TEXTAREA", "BUTTON"].includes(el.tagName)) return undefined;
     if (!forms.has(f)) {
       const first = [...f.elements].find(isSubmit);
-      forms.set(f, { method: (f.method || "get").toLowerCase(), action: f.action, submit: first ? controlName(first) : "" });
+      // payment: the form has a field whose autocomplete token is a card's (cc-number, cc-csc, ...), in any language
+      const payment = [...f.elements].some((c) => (c.getAttribute("autocomplete") || "").trim().toLowerCase().startsWith("cc-"));
+      forms.set(f, { method: (f.method || "get").toLowerCase(), action: f.action, submit: first ? controlName(first) : "", payment });
     }
     return forms.get(f);
   };
@@ -85,7 +92,12 @@
         if (el.getAttribute("aria-current")) item.current = true;
         if (role === "heading") item.level = +(el.getAttribute("aria-level") || el.tagName.slice(1)) || undefined;
         if (role === "link") item.href = el.getAttribute("href");
-        if (role === "password" || (el.getAttribute("autocomplete") || "").startsWith("cc-")) item.secret = true;
+        const ac = (el.getAttribute("autocomplete") || "").trim().toLowerCase();
+        if (role === "password" || ac.startsWith("cc-")) item.secret = true;
+        if (ac.startsWith("cc-")) item.autocomplete = ac;
+        // A control inside a confirmation dialog: role="alertdialog" is the page asking for a decision.
+        const dlg = el.closest('[role="alertdialog"]');
+        if (dlg && dlg !== el) item.dialog = { role: "alertdialog", name: clean(nameOfDialog(dlg)).slice(0, 200) };
         const form = formOf(el);
         if (form) {
           item.form = form;

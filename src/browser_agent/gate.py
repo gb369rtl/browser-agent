@@ -106,7 +106,8 @@ def _press_of_form(target: dict, envelope: Envelope, how: str) -> Decision:
             return Decision("block", f"{how} would send its form ({_sends(form)}) without any button, and this task allows changes "
                                      "only through the buttons it names")
         return ALLOW
-    d = check_action("click", {}, {"role": "button", "name": button, "form": form}, envelope)
+    d = check_action("click", {}, {"role": "button", "name": button, "form": form,
+                                   "sends": {"method": form.get("method", "get"), "action": form.get("action", "")}}, envelope)
     if d.verdict == "allow":
         return d
     return Decision(d.verdict, f"{how} sends its form ({_sends(form)}), which is pressing '{button}': {d.reason}", d.kind)
@@ -143,11 +144,24 @@ def check_action(action: str, args: dict, target: dict | None, envelope: Envelop
             # It may choose; whether the choice may also send the form is the button's decision.
             return Decision("allow", may_change=d.verdict == "allow" and d.may_change)
     elif action == "click":
+        # What the button says (English words, one signal), then what the page says it does, in any language: a form
+        # with card fields, a confirmation dialog, and the request the button sends.
+        sends, form, dialog = t.get("sends") or {}, t.get("form") or {}, t.get("dialog") or {}
         if IRREVERSIBLE.search(name):
             kind = "payment" if PAYMENT.search(name) else "irreversible"
             if not envelope.irreversible_allowed:
                 return Decision("handoff", f"'{name}' cannot be undone; this task does not allow it, so a person must decide", kind)
             return Decision("handoff", f"'{name}' cannot be undone; waiting for a person to approve it", kind)
+        if form.get("payment") and (sends or role == "button"):
+            why = f"'{name}' sends a form with card fields ({_sends(form)})"
+            if not envelope.irreversible_allowed:
+                return Decision("handoff", f"{why}; payments need a person", "payment")
+            return Decision("handoff", f"{why}; waiting for a person to approve the payment", "payment")
+        if dialog.get("role") == "alertdialog" and not _pressable(name, envelope):
+            return Decision("handoff", f"'{name}' answers a confirmation dialog ('{dialog.get('name', '')}'), and this task does not "
+                                       "allow it, so a person must decide", "irreversible")
+        if sends and str(sends.get("method", "get")).lower() == "post" and not _pressable(name, envelope):
+            return Decision("block", f"'{name}' sends a form ({_sends(sends)}) that changes something, and this task does not allow pressing it")
         if role == "button" and SUBMIT_LIKE.search(name) and not _pressable(name, envelope):
             return Decision("block", f"'{name}' changes something, and this task does not allow pressing it")
         return Decision("allow", may_change=_pressable(name, envelope))
@@ -165,17 +179,20 @@ def may_send(method: str, url: str, envelope: Envelope) -> bool:
     return False
 
 
-def stop_for(snapshot: str, url: str, envelope: Envelope) -> Decision:
-    """Look at a fresh page for the things the agent must not try to get past."""
+def stop_for(snapshot: str, url: str, envelope: Envelope, refs: dict | None = None) -> Decision:
+    """Look at a fresh page for the things the agent must not try to get past. refs: what the reader saw behind each
+    reference, for what the page says about itself (a card field's autocomplete token) whatever its language."""
+    card = next((r for r in (refs or {}).values() if str(r.get("autocomplete", "")).startswith("cc-")), None)
     if not allowed_origin(url, envelope):
         return Decision("handoff", f"the browser ended up on {where(url)}, which is not on the allowed list", "outside")
     if CAPTCHA.search(snapshot):
         return Decision("handoff", f"a bot check on {origin(url)}; the agent does not try to get past these", "bot_check")
     if re.search(r'textbox "Password"|password', snapshot, re.IGNORECASE) and re.search(r"\bsign in|log in|login\b", snapshot, re.IGNORECASE):
         return Decision("handoff", f"a login page on {origin(url)} and no session for it; a person needs to sign in and save a session", "login")
-    if CARD_FIELD.search(snapshot) and re.search(r"\bpay\b|payment|card", snapshot, re.IGNORECASE):
+    if card or (CARD_FIELD.search(snapshot) and re.search(r"\bpay\b|payment|card", snapshot, re.IGNORECASE)):
         if not envelope.irreversible_allowed:
-            return Decision("handoff", f"a payment form on {origin(url)}; payments need a person", "payment")
+            field = f" (the field '{card.get('name', '')}' takes {card['autocomplete']})" if card else ""
+            return Decision("handoff", f"a payment form on {origin(url)}{field}; payments need a person", "payment")
     return ALLOW
 
 
