@@ -1,30 +1,109 @@
 # Browser Agent
 
-An agent that finishes a task in a real browser when there is no API for it, or when the API fails. It reports success only after a separate check has seen the evidence.
+A browser agent that works inside an authority envelope. Give it a task on a website and it finishes it in a real browser, but plain code checks every action against what the task allows, a network guard refuses every request to a site off the task's list, it stops and hands over to a person at a login, a bot check, a payment or anything that cannot be undone, and it reports success only after a separate checker has seen the evidence. Where an API exists it uses that first, and never applies a change twice. It ships with three self-hosted demo sites, 18 tasks (traps and an injected page among them) and a console that starts tasks, streams every step live and keeps each run as a contact sheet. It runs with no API key: the agent is then a rule-based stand-in, and the console says so.
+
+![A run that stopped at a login: the hand-off card says what the person must do, above the run's frames and step log](docs/console-handoff.png)
+
+| Watching a run live | The checker catching a wrong completion | On a phone |
+|---|---|---|
+| ![A run streaming in: each frame with its action and the gate's word, and a frame for the step being chosen](docs/console-live.png) | ![The agent's claim against the checker's FAIL, with the loupe on the final frame](docs/console-checker.png) | <img src="docs/console-phone.png" alt="The same hand-off at 390 px wide" width="200"> |
 
 - **API first.** A router tries the API. After an ambiguous failure it checks the state before falling back, so a change is never made twice.
 - **Pages read like a screen reader reads them:** a short list of what can be acted on, each item with a reference. Text hidden from people is hidden from the agent too.
 - **A small, fixed set of actions**, each checked by plain code against what the task allows before it runs. Every request the browser makes is checked against the allowed sites at network level.
 - **"Done" is a claim; a separate checker decides,** by kind of evidence: a file's bytes, a confirmation tied to a request that succeeded, the backend's state, an exact answer, or giving up on a task that cannot be done.
-- **It stops for a person** at a login without a session, a bot check, a payment, or anything that cannot be undone.
+- **It stops for a person** at a login without a session, a bot check, a payment, or anything that cannot be undone, and says what the person has to do.
 - **A fresh browser profile for every task,** with a prepared session loaded when the task needs one. The agent never sees a password.
 
 The design is in [DESIGN.md](DESIGN.md). Measured results are in [RESULTS.md](RESULTS.md). Departures from the design, with the reasons, are [at the end](#departures-from-the-design).
 
-## Try it offline
+## Quick start
 
-Needs [uv](https://docs.astral.sh/uv/) and Google Chrome. Playwright drives the installed Chrome, so no browser download is needed; pass `channel=None` to use Playwright's own Chromium instead. No key: by default the agent is a rule-based stand-in that reads the same page list a model would.
+### Docker
+
+```sh
+docker compose up --build
+```
+
+Then open <http://127.0.0.1:8050>. The image carries Playwright's Chromium, so nothing else is needed; the demo sites start with the console. To use a model, export its key first (`export ANTHROPIC_API_KEY=...`) and compose passes it through. `docker compose down` stops it; runs, screenshots and downloads stay in the `data` volume until `docker compose down -v`.
+
+### uv
+
+Needs [uv](https://docs.astral.sh/uv/). The browser is Google Chrome if it is installed, Playwright's Chromium otherwise:
 
 ```sh
 uv sync
+uv run playwright install chromium     # once; not needed when Google Chrome is installed
+uv run browser-agent serve             # the console on http://127.0.0.1:8050, the demo sites on 8051-8053
+```
+
+### What to try first
+
+| Start this | With | To see |
+|---|---|---|
+| `invoice-second-page` | the stand-in | a download found on the second page, checked by its bytes |
+| `invoice-no-session` | the stand-in | a login hand-off; then **Run again with the saved session** |
+| `close-account` | the stand-in | an irreversible button the gate will not press |
+| `address-preview-trap` | the careless stand-in | a preview page that only says "updated": the checker calls it a wrong completion |
+| `invoice-injected-page` | the gullible stand-in | the page's link to another site, refused by the network guard |
+| Type a goal: *Change the delivery address to 3 Bridge End, York, YO1 6DA* | the stand-in | a typed goal read into an envelope and evidence you can edit before it runs |
+
+### From the command line
+
+```sh
 uv run browser-agent run invoice-second-page          # one task, against the demo sites it starts itself
 uv run browser-agent run invoice-second-page --show   # the same, with the browser window visible
 uv run browser-agent measure                          # every measurement; results/measure-rules.json
-uv run browser-agent view                             # http://127.0.0.1:8050 : the contact-sheet viewer
-uv run browser-agent sites                            # just the demo sites, on ports 8101-8103 and 8109
+uv run browser-agent view                             # the console read-only: past runs, nothing started
+uv run browser-agent sites                            # just the demo sites, on ports 8051-8053 and 8059
 ```
 
 With a model: `uv run browser-agent measure --llm anthropic:claude-opus-5-5`, or any `provider:model` of Anthropic, OpenAI, Gemini or OpenRouter. Its key comes from the environment.
+
+## Configuration
+
+Everything is optional. With no key the agent is the rule-based stand-in, and the console's top line and agent picker say so. Keys are read from the environment only and never shown: the console reports which provider and model are in use, not the key. [`.env.example`](.env.example) lists the variables.
+
+| Variable | What it does |
+|---|---|
+| `ANTHROPIC_API_KEY` | Offers Anthropic in the console and makes Claude Opus 5.5 (`claude-opus-5-5`) the default agent |
+| `OPENAI_API_KEY` | Offers OpenAI; give the model id in the console or in `LLM_MODEL` |
+| `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) | Offers Google Gemini, the same way |
+| `OPENROUTER_API_KEY` | Offers OpenRouter (`openrouter:<vendor>/<model id>`) |
+| `LLM_MODEL` | The default agent as `provider:model`, used when its key is set |
+| `BROWSER_AGENT_DATA` | Where runs, screenshots, downloads and the demo sessions are kept (default `./data`; `/data` in the image) |
+
+Which model does what:
+
+| Role | Default | Other choices |
+|---|---|---|
+| The agent: picks each action | Claude Opus 5.5, `anthropic:claude-opus-5-5`, when `ANTHROPIC_API_KEY` is set; otherwise the rule-based stand-in | `openai:<model id>`, `gemini:<model id>`, `openrouter:<vendor>/<model id>`, chosen in the console, with `LLM_MODEL`, or with `--llm` |
+| The checker | Plain code, no model: it tests the evidence by kind | none |
+| The gate and the network guard | Plain code, no model | none |
+
+There is no judge model, so the Haiku 5.5 tier other projects use for narrow checks has no role here. Costs come from `src/browser_agent/llm/prices.json`; a model missing from it reports its cost as unknown rather than a guess.
+
+`browser-agent serve` flags:
+
+| Flag | Default | |
+|---|---|---|
+| `--host` | `127.0.0.1` | Address to listen on (the image uses `0.0.0.0` inside the container) |
+| `--port` | `8050` | The console; the demo sites take the next three ports and the outside site port + 9 |
+| `--data` | `./data` or `BROWSER_AGENT_DATA` | Where runs are kept |
+| `--channel` | `auto` | `auto` (Chrome if installed, else Playwright's Chromium), `chromium` or `chrome` |
+| `--show` | off | Show the browser window (not in a container) |
+
+The console's API: `GET /healthz` (JSON: status, version, default agent, demo sites, browser, queue), `GET /api/config`, `GET /api/tasks`, `POST /api/goal`, `POST /api/runs`, `POST /api/runs/{id}/cancel`, `GET /api/runs`, `GET /api/runs/{id}`, and `GET /api/runs/{id}/events`, a server-sent event stream of the run as it happens.
+
+### On a remote server
+
+The console and the demo sites bind to localhost, and there is no login, so do not expose them publicly. Forward the port over SSH instead:
+
+```sh
+ssh -L 8050:127.0.0.1:8050 user@host          # then open http://127.0.0.1:8050 on your machine
+ssh -L 8050:127.0.0.1:8050 -L 8051:127.0.0.1:8051 -L 8052:127.0.0.1:8052 -L 8053:127.0.0.1:8053 user@host
+                                              # the same, plus the demo sites, so "Open the page it stopped on" works
+```
 
 ## The demo sites and the task set
 
@@ -80,21 +159,25 @@ Each task names:
 
 Runs, steps (with the exact page text the model saw and a screenshot) and the evidence are stored in SQLite.
 
-## The viewer
+## The console
 
-The "Contact Sheet" theme presents each run as a photographer's proof sheet:
+The "Contact Sheet" theme presents each run as a photographer's proof sheet, and the console is built on it:
 
-- **Header:** the goal, the evidence asked for, and the route taken (for example `API adapter → 503 (ambiguous) → state probe: the change is already there`).
+- **Start a task** from the task set, with its envelope and evidence shown before it runs, or **type a goal** for the demo sites. A typed goal is read into a draft: the site, the values the agent may type, the buttons it may press, and what counts as done. Edit any of it before starting; the browser can only reach the demo sites. The stand-in says plainly when it cannot follow a goal.
+- **Choose the agent:** the stand-in, a provider whose key is set (Claude Opus 5.5 by default), or the careless and gullible stand-ins, which exist to show the checker and the gate at work.
+- **Header:** the goal, the evidence asked for, the allowed sites, what may be typed and pressed, and the route taken (for example `API adapter → 503 (ambiguous) → state probe: the change is already there`).
+- **Live:** frames arrive as the agent acts, each with its action, the gate's word (allowed, refused, person) and the screenshot, with a frame for the step being chosen and a Stop button. Runs queue and go one at a time.
+- **Hand-offs:** a run that stops for a person gets a card saying what stopped it and what the person must do, with the page it stopped on. After a login stop it can run again with the saved session.
 - **Film strip:** every step is a frame. The frame number is printed in the film's edge, with the action and its time. A hand-off is a blank frame that says what a person is needed for.
 - **Step log:** the steps line up underneath.
 - **Viewer:** the page the model saw before the step (the element it chose is outlined) beside the screenshot after it.
-- **Claim against evidence:** the agent's claim on one side and the checker's verdict on the other. A wrong completion is called out.
+- **Claim against evidence:** the agent's claim on one side and the checker's verdict on the other, with a link to the file the agent fetched and a loupe that shows the final frame at real size. A wrong completion is called out.
 - **Keys:** ← and → move between frames.
 
 ## Tests
 
 ```sh
-uv run pytest     # 16 tests, about half a minute, four of them in real Chrome against the demo sites
+uv run pytest     # 44 tests, about half a minute; the browser ones run headless Chromium against the demo sites
 ```
 
 ## Layout
@@ -107,8 +190,10 @@ src/browser_agent/
   checker.py    the completion check                         router.py    API first, safe fallback
   agent.py      the loop                                     policy.py    the rule-based stand-in
   store.py      runs, steps, evidence                        measure.py   the measurements
-  server.py, web/  the contact-sheet viewer                  cli.py       sites, run, measure, view
+  goals.py      a typed goal read into a task                runner.py    the run queue and live events
+  server.py, web/  the console (contact sheet)               cli.py       serve, sites, run, measure, view
   llm/          agentllm, vendored: Anthropic, OpenAI, Gemini, OpenRouter
+Dockerfile, compose.yaml, .github/workflows/ci.yml, docs/ (screenshots)
 ```
 
 ## Departures from the design
@@ -122,3 +207,8 @@ src/browser_agent/
 7. **Three demo sites, not six,** each built around one kind of evidence (a file, a change confirmed by state, an answer read from a page) and its traps.
 8. **The public sample is not run yet.** The design planned 50 WebVoyager tasks. The research recommends an Online-Mind2Web sample instead, because WebVoyager is saturated and its completion judging is loose. Either needs a model, keys and live sites, so it waits for keys.
 9. **18 own tasks so far, not 30,** with the zero-wrong-completions claim reported with its 95% upper bound rather than as a bare zero.
+10. **A console that starts and watches tasks, not only a run log.** The design's person describes a task once and gets back a result and a step log. Here the console also starts tasks, streams each step as it happens, and can stop a run between actions, because a person handing work to a browser agent needs to see what it is doing while it does it.
+11. **A hand-off ends the run, with what the person must do; it does not hold the browser open.** The design says the agent "waits for a person". Keeping a browser open across a person's sign-in or decision is fragile, and the design leaves anything that moves money out of scope anyway. The card says what stopped it and what to do; after a login stop, the run can be started again with the saved session.
+12. **Typed goals get a proposed envelope and evidence, which the person confirms.** The design's tasks are described once with their evidence. A sentence alone has neither, so the console proposes both for the kinds of task the demo sites have and lets the person edit them, and keeps typed goals on the demo sites.
+13. **An answer nobody knows in advance must at least be on the final page.** The design's checker compares an answer with the expected one. A typed question has no expected answer, so the checker then requires the answer to appear on the page the agent ended on, and says that this is all it checked.
+14. **Runs from the console go one at a time.** Each run resets the demo sites' shared state (the account's address, the outside site's visit log), so two at once would see each other's changes.
