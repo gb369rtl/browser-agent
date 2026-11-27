@@ -161,9 +161,8 @@
     try {
       const d = await api("api/goal", { body: { goal } });
       if (seq !== S.goalSeq) return;
-      const u = $("understood");
-      u.className = "understood " + (d.stand_in_can ? "can" : "cannot");
-      u.textContent = (d.stand_in_can ? "Understood: " : "") + d.understood + (d.stand_in_can ? " The stand-in can attempt this." : "");
+      $("understood").innerHTML = (d.stand_in_can ? `<span class="word complete">stand-in can try</span>` : `<span class="word handoff">needs a model</span>`) +
+        `<span>${esc(d.understood)}${d.stand_in_can ? " The stand-in can attempt this; a model can too." : ""}</span>`;
       S.goalDraft = d;
       if (!S.draftTouched) fillDraft(d);
     } catch (err) { $("understood").textContent = err.message; }
@@ -280,7 +279,7 @@
       result = s.guard || s.result || "";
       ms = s.ms ? Math.round(s.ms) : "";
     }
-    return `<tr data-i="${i}"${f.t === "handoff" ? ' class="guard"' : ""}><td class="n">${f.n == null ? "" : f.n}</td><td class="mono">${esc(action)}</td>` +
+    return `<tr data-i="${i}"${f.t === "handoff" ? ' class="guard"' : ""}><td class="n">${f.n == null ? "--" : f.n}</td><td class="mono">${esc(action)}</td>` +
       `<td>${esc(target)}</td><td class="gate ${esc(gateCls)}">${esc(gate)}</td><td>${esc(result)}</td><td class="ms">${ms}</td></tr>`;
   }
   function renderHead() {
@@ -417,7 +416,14 @@
         `<p>${esc(s.result || "")}</p>` + (s.screenshot ? `<img src="${shotUrl(s.screenshot)}" alt="The page after step ${esc(s.n)}">` : "");
     }
     $("viewer").innerHTML = `<section>${left}</section><section>${right}</section>`;
-    document.querySelector(`.frame[data-i="${S.current}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    reveal(document.querySelector(`.frame[data-i="${S.current}"]`));
+  }
+  function reveal(frame) {  // scroll the strip sideways to the frame; never scroll the page itself
+    const strip = $("strip");
+    if (!frame) return;
+    const left = frame.offsetLeft - 8, right = frame.offsetLeft + frame.offsetWidth + 8;
+    if (left < strip.scrollLeft) strip.scrollLeft = left;
+    else if (right > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = right - strip.clientWidth;
   }
 
   // ---- live ----------------------------------------------------------------------------------------------------

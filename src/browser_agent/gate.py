@@ -100,7 +100,8 @@ def needs(kind: str, site: str = "", name: str = "") -> str:
         "payment": "Make the payment yourself if it should be made. Payments always need a person; the agent fills in no card details.",
         "irreversible": f"Decide whether {name or 'this'} should happen, and do it yourself if so. It cannot be undone, so the agent does not press it.",
         "secret": f"Fill in {name or 'that field'} yourself. The agent never types passwords or card details.",
-        "outside": f"Check why the browser was sent to {where}. That site is not on this task's allowed list, so the run stopped there.",
+        "outside": f"Check why the page sent the browser to {where}. It is not on this task's allowed list, so the run stopped rather "
+                   "than go there. Allow it only if the task really needs that site: pages can carry instructions meant to lead the agent away.",
         "api_unknown": "Check whether the change was already made before running this again. The API failed in a way that may have applied it, "
                        "and its state could not be read, so nothing was retried.",
     }.get(kind, "A person needs to look at this before the task can go on.")
