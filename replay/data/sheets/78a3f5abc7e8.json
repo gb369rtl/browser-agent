@@ -1,0 +1,38 @@
+{
+ "run": {
+  "id": "78a3f5abc7e8",
+  "task_id": "address-via-api",
+  "goal": "Change the delivery address to 22 Hope Street, Liverpool, L1 9BQ.",
+  "site": "http://127.0.0.1:56437/address",
+  "evidence": "{\"kind\": \"state\", \"pattern\": \"\", \"mime\": \"\", \"min_bytes\": 1, \"bound_to\": \"\", \"url\": \"http://127.0.0.1:56437/api/state\", \"path\": \"address.postcode\", \"equals\": \"L1 9BQ\"}",
+  "route": "[\"API adapter AccountAddressAdapter\", \"200 ok\"]",
+  "status": "complete",
+  "steps": 0,
+  "cost_usd": 0.0,
+  "model": "anthropic:claude-opus-5-5",
+  "started": 1795782070.1421824,
+  "ended": 1795782070.1575956,
+  "outcome": "api",
+  "claim": "the API call succeeded",
+  "task": "{\"id\": \"address-via-api\", \"goal\": \"Change the delivery address to 22 Hope Street, Liverpool, L1 9BQ.\", \"start\": \"http://127.0.0.1:56437/address\", \"evidence\": {\"kind\": \"state\", \"pattern\": \"\", \"mime\": \"\", \"min_bytes\": 1, \"bound_to\": \"\", \"url\": \"http://127.0.0.1:56437/api/state\", \"path\": \"address.postcode\", \"equals\": \"L1 9BQ\"}, \"envelope\": {\"origins\": [\"http://127.0.0.1:56437\"], \"may_type\": [\"22 Hope Street\", \"Liverpool\", \"L1 9BQ\"], \"may_press\": [\"Save address\"], \"irreversible_allowed\": false, \"may_send\": []}, \"kind\": \"change_address\", \"inputs\": {\"line1\": \"22 Hope Street\", \"city\": \"Liverpool\", \"postcode\": \"L1 9BQ\"}, \"session\": \"account\", \"variant\": \"api\", \"api\": {\"adapter\": \"account\", \"args\": {\"line1\": \"22 Hope Street\", \"city\": \"Liverpool\", \"postcode\": \"L1 9BQ\"}}}",
+  "envelope": "{\"origins\": [\"http://127.0.0.1:56437\"], \"may_type\": [\"22 Hope Street\", \"Liverpool\", \"L1 9BQ\"], \"may_press\": [\"Save address\"], \"irreversible_allowed\": false, \"may_send\": []}",
+  "source": null,
+  "variant": "api",
+  "run_dir": null,
+  "start_url": null,
+  "start_snapshot": null,
+  "start_screenshot": null,
+  "start_refused": null,
+  "handoff": null,
+  "error": null
+ },
+ "steps": [],
+ "evidence": [
+  {
+   "run_id": "78a3f5abc7e8",
+   "passed": 1,
+   "detail": "address.postcode is 'L1 9BQ'",
+   "found": "{\"value\": \"L1 9BQ\", \"answer\": null, \"guard\": []}"
+  }
+ ]
+}
