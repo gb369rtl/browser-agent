@@ -37,6 +37,16 @@ READER = Path(__file__).with_name("reader.js").read_text(encoding="utf-8")
 # WebRTC sends UDP straight to any STUN or TURN address a page names, and no proxy sees UDP. With this policy it may
 # only use the proxy (TCP), where the egress allowlist applies.
 NO_WEBRTC_UDP = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
+# The policy above held on one machine and not on GitHub's runner, where a page's STUN request still left over UDP.
+# The agent never needs WebRTC, so pages do not get it at all; QUIC (HTTP/3, also UDP) is switched off too. A page
+# can still reach WebRTC through a blank frame it makes itself, before scripts are added there, so the policy stays.
+NO_QUIC = "--disable-quic"
+NO_WEBRTC_SCRIPT = """(() => {
+  for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection", "RTCDataChannel", "RTCIceCandidate",
+                      "RTCSessionDescription", "RTCRtpSender", "RTCRtpReceiver", "RTCRtpTransceiver"]) {
+    try { Object.defineProperty(window, name, {value: undefined, configurable: false, writable: false}); } catch (e) {}
+  }
+})();"""
 MAX_LINES = 300
 MAX_TABLE_ROWS = 25
 
@@ -131,7 +141,7 @@ class Browser:
 
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self._pw = sync_playwright().start()
-        launch: dict[str, Any] = {"channel": self.channel, "headless": self.headless, "args": [NO_WEBRTC_UDP]}
+        launch: dict[str, Any] = {"channel": self.channel, "headless": self.headless, "args": [NO_WEBRTC_UDP, NO_QUIC]}
         self.egress = Egress(self.task.envelope.origins).start() if self.enforce else None
         if self.egress:  # "<-loopback>": send 127.0.0.1 and localhost through the proxy too (Chromium bypasses them by default)
             launch["proxy"] = {"server": self.egress.server, "bypass": "<-loopback>"}
@@ -141,6 +151,7 @@ class Browser:
             state = self.sessions.get(self.task.session)
         self.context = self._browser.new_context(accept_downloads=True, storage_state=state, viewport={"width": 1280, "height": 800},
                                                  service_workers="block")
+        self.context.add_init_script(NO_WEBRTC_SCRIPT)
         self.context.route("**/*", self._guard)
         self.context.route_web_socket(lambda url: True, self._guard_socket)
         self.context.on("page", self._adopt)
@@ -257,6 +268,13 @@ class Browser:
             if action == "click":
                 loc().click(timeout=5_000)
                 page.wait_for_timeout(400)
+                if not self.pending_downloads:
+                    # On a slow machine a download can start after 400 ms; reporting none made the agent click again
+                    # and download the file twice (seen on GitHub's runner). Wait for the network to settle first.
+                    try:
+                        page.wait_for_load_state("networkidle", timeout=3_000)
+                    except Exception:
+                        pass
                 saved = self._save_downloads()
                 return "Clicked." + (f"\nDownloaded: {', '.join(saved)}" if saved else "")
             if action == "type":
