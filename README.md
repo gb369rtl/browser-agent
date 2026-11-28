@@ -2,6 +2,8 @@
 
 A browser agent that works inside an authority envelope. Give it a task on a website and it finishes it in a real browser, but plain code checks every action against what the task allows, a network guard refuses every request to a site off the task's list, it stops and hands over to a person at a login, a bot check, a payment or anything that cannot be undone, and it reports success only after a separate checker has seen the evidence. Where an API exists it uses that first, and never applies a change twice. It ships with three self-hosted demo sites, 18 tasks (traps and an injected page among them) and a console that starts tasks, streams every step live and keeps each run as a contact sheet. It runs with no API key: the agent is then a rule-based stand-in, and the console says so.
 
+See it: https://gb369rtl.github.io/browser-agent/ (recorded runs, replayed)
+
 ![A run waiting at a login: the hand-off card says what the person must do and offers to resume the same run with the saved session, above the run's frames and step log](docs/console-handoff.png)
 
 | Watching a run live | The checker catching a wrong completion | The same run, resumed after the login | On a phone |
@@ -84,6 +86,7 @@ uv run browser-agent run invoice-second-page --show   # the same, with the brows
 uv run browser-agent measure                          # every measurement; results/measure-rules.json
 uv run browser-agent view                             # the console read-only: past runs, nothing started
 uv run browser-agent sites                            # just the demo sites, on ports 8051-8053 and 8059
+uv run browser-agent replay --out _site               # the replay pages, a static site of recorded runs (see below)
 ```
 
 With a model: `uv run browser-agent measure --llm anthropic:claude-opus-5-5`, or any `provider:model` of Anthropic, OpenAI, Gemini or OpenRouter. Its key comes from the environment. `measure` prints each task's status, steps, input and output tokens and cost, writes them to `results/`, and with a model also runs the injected page with that model, gate on and off. Options for model runs:
@@ -225,10 +228,23 @@ The "Contact Sheet" theme presents each run as a photographer's proof sheet, and
 - **Claim against evidence:** the agent's claim on one side and the checker's verdict on the other, with a link to the file the agent fetched and a loupe that shows the final frame at real size. A wrong completion is called out.
 - **Keys:** ← and → move between frames.
 
+## The replay pages
+
+[gb369rtl.github.io/browser-agent](https://gb369rtl.github.io/browser-agent/) shows real recorded runs without a server: the contact sheets of Claude Opus 5.5 runs of 2026-11-27 (a download proved by its bytes, the address change checked by reloading, the login stop and its hand-off card, the payment and the account closing refused, the API route, the injected page), two stand-in runs where the checker and the network guard catch something, a table of all 108 runs of Opus 5.5 and Haiku 5.5 on the task set, and the start form, disabled. Every page says it is a recorded run, replayed, and which model made it.
+
+The pages are the console's own: each carries its run as JSON and `sheet.js` draws it as it draws a stored run, with whatever needs the server shown disabled. They are built from `replay/` alone, with no database, browser or model:
+
+```sh
+uv run browser-agent replay --out _site      # what the Pages workflow runs on every push to main
+uv run browser-agent replay --record         # after new runs: export the runs replay/replay.yaml names from data/runs.db
+```
+
+`--record` writes `replay/data/`: each picked run as `GET /api/runs/{id}` returns it, its screenshots re-encoded as WebP by Chromium, the file it downloaded, and every row of the measurements `replay.yaml` lists, matched to its stored run. It is about 0.6 MB.
+
 ## Tests
 
 ```sh
-uv run pytest     # 80 tests, about a minute; the browser ones run headless Chromium against the demo sites
+uv run pytest     # 91 tests, about a minute; the browser ones run headless Chromium against the demo sites
 ```
 
 ## Layout
@@ -244,7 +260,9 @@ src/browser_agent/
   store.py      runs, steps, evidence                        measure.py   the measurements
   goals.py      a typed goal read into a task                runner.py    the run queue, live events, take-over and resume
   takeover.py   the take-over window                         sessions.py  saved sessions, encrypted at rest
-  server.py, web/  the console (contact sheet)               cli.py       serve, sites, run, measure, view
+  server.py, web/  the console (contact sheet)               cli.py       serve, sites, run, measure, view, replay
+  replay.py     the replay pages: recorded runs as a static site
+replay/         replay.yaml (which runs, and the words around them) and data/ (the recording the site is built from)
   llm/          agentllm, vendored: Anthropic, OpenAI, Gemini, OpenRouter
 Dockerfile, compose.yaml, .github/workflows/ci.yml, docs/ (screenshots)
 ```
@@ -267,3 +285,4 @@ Dockerfile, compose.yaml, .github/workflows/ci.yml, docs/ (screenshots)
 14. **Runs from the console go one at a time.** Each run resets the demo sites' shared state (the account's address, the outside site's visit log), so two at once would see each other's changes.
 15. **Saved sessions are encrypted, and the tool makes them.** The design loads "a saved one" prepared outside the agent. A session file is a credential, and the first version kept them as plaintext; now they are encrypted at rest with a key from the environment, never written without it, and `browser-agent session` lets a person sign in once in a window to make one. The demo's sessions are test cookies held in memory.
 16. **A token budget next to the step limit.** The design stops a task at 30 actions. One model turn can be large (a page list, and thinking), so a run can also be given a budget of tokens (`--max-tokens-per-task`), and every run reports its tokens, because cost is what stops people using browser agents.
+17. **Recorded runs are published as static replay pages.** The design keeps runs in the store for the person who started them. To show the project working without a server (the build server is temporary, and visitors come for a minute or two), a small recording of chosen runs is committed under `replay/` and rendered by the console's own page into a static site on GitHub Pages, each page labelled as a recorded run, replayed.
