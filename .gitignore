@@ -19,6 +19,12 @@ data/
 results/
 sessions/
 
+# ...but the recorded runs the replay pages are built from are committed (browser-agent replay --record)
+!replay/data/
+
+# The replay site, built by browser-agent replay
+_site/
+
 # Secrets never belong in the repo
 .env
 .env.*

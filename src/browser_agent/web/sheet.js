@@ -11,7 +11,20 @@
   const S = { config: null, tasks: [], runs: [], data: null, frames: [], current: 0, follow: true, shown: new Set(), es: null,
     thinking: 0, cancelling: false, draftTouched: false, goalTimer: 0, goalSeq: 0 };
 
+  // The replay (`browser-agent replay`): a static page that carries its recorded run as JSON. Nothing is fetched, nothing can be
+  // started, and what would need the server is shown disabled. R.note is HTML written by the replay build, not by a run.
+  const R = (() => { const el = document.getElementById("replay"); return el ? JSON.parse(el.textContent) : null; })();
+  function recorded(path, opts) {
+    if (opts.body) throw new Error("In the replay nothing can be started or changed: it is not live.");
+    if (path === "api/config") return R.config;
+    if (path === "api/tasks") return R.tasks;
+    if (path === "api/runs") return R.runs;
+    if (R.sheet && path === `api/runs/${encodeURIComponent(R.sheet.run.id)}`) return R.sheet;
+    throw new Error("This run is not in the replay.");
+  }
+
   async function api(path, opts = {}) {
+    if (R) return recorded(path, opts);
     const res = await fetch(path, opts.body ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(opts.body) } : opts);
     let body = null;
     try { body = await res.json(); } catch (_) { /* not JSON */ }
@@ -26,6 +39,7 @@
   const STAND_IN = /^(scripted:)?rules/;
   function agentName(spec) {
     if (!spec) return "unknown";
+    if (R?.models?.[spec]) return R.models[spec];
     const key = String(spec).replace(/^scripted:/, "");
     const a = (S.config?.agents || []).find((x) => x.id === key);
     if (a) return a.label;
@@ -57,6 +71,12 @@
   // ---- configuration and the run list -------------------------------------------------------------------
   function renderConfig() {
     const c = S.config;
+    if (R) {  // what was in use when the run was recorded; the start form stays on show, disabled (see freeze)
+      $("cfg-agent").textContent = R.rebate.agent; $("cfg-browser").textContent = R.rebate.browser; $("cfg-sites").textContent = R.rebate.sites;
+      $("new").href = R.start_page;
+      $("readonly").innerHTML = R.note; $("readonly").hidden = false;
+      return;
+    }
     const def = c.default_agent;
     $("cfg-agent").textContent = !c.can_start ? "none: read-only, nothing is started" :
       def === "rules" ? "rule-based stand-in (no API key in the environment)" : agentName(def);
@@ -74,7 +94,7 @@
       const [w, cls] = word(r);
       const t = r.started ? new Date(r.started * 1000) : null;
       const when = t ? t.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
-      return `<li><a href="#run/${esc(r.id)}" data-id="${esc(r.id)}"${r.id === cur ? ' aria-current="true"' : ""}>` +
+      return `<li><a href="${esc(r.page || "#run/" + r.id)}" data-id="${esc(r.id)}"${r.id === cur ? ' aria-current="true"' : ""}>` +
         `<span class="id">${esc(r.task_id)}</span><span class="word ${esc(cls)}">${esc(w)}</span>` +
         `<span class="goal">${esc(r.goal)}</span><span class="meta">${esc(when)} · ${esc(agentName(r.model))}${r.source === "typed goal" ? " · typed" : ""}</span></a></li>`;
     }).join("") || `<li class="empty hint">No runs yet. Start one: the first takes a few seconds.</li>`;
@@ -322,6 +342,7 @@
     if (d.resumable) say = "Stopped for a person, and waiting: do the step below and the same run goes on from there.";
     if (d.live && !S.cancelling) acts = `<button type="button" class="plain" id="cancel">${r.status === "queued" ? "Cancel" : "Stop"}</button>`;
     else if (!d.live && S.config.can_start && r.task) acts = `<button type="button" class="plain" id="again">Run again</button>`;
+    else if (R && r.task) acts = `<button type="button" class="plain" disabled>Run again</button><span class="sub">${R.note}</span>`;
     $("status").innerHTML = `<span class="word ${esc(cls)}">${esc(w)}</span><span class="say">${say}</span>${acts}`;
   }
   function takeOverActs(res) {
@@ -349,14 +370,17 @@
     if (!h) { box.hidden = true; box.innerHTML = ""; return; }
     const res = S.data.resumable;
     const canSession = !res && h.kind === "login" && S.config.can_start && (S.config.sessions || []).includes(siteOf(r.site)) && r.task;
-    const page = h.url && h.kind !== "outside" ? `<a href="${esc(h.url)}" target="_blank" rel="noopener">Open the page it stopped on</a>` : "";
+    // the demo site it stopped on ran on the recording machine, so the replay shows its screenshot instead of a link
+    const page = h.url && h.kind !== "outside" && !R ? `<a href="${esc(h.url)}" target="_blank" rel="noopener">Open the page it stopped on</a>` : "";
+    const replayed = !R ? "" : (h.kind === "login" && r.task ? `<button type="button" class="primary" disabled>Run again with the saved session</button>` : "") +
+      `<span class="sub">${R.note}</span>`;
     box.hidden = false;
     box.innerHTML = `<div class="edge-print">PERSON NEEDED · ${esc((h.title || h.kind || "").toUpperCase())}${h.site ? " · " + esc(host(h.site)) : ""}${h.step ? " · AT STEP " + pad(h.step) : ""}</div>` +
       `<div class="body"><h3 id="handoff-title">The agent stopped: ${esc(h.title || "a person must decide")}</h3>` +
       `<p class="needs">${esc(h.needs)}</p><p class="why">Why: ${esc(h.reason)}.</p><div class="acts">` +
       (res ? takeOverActs(res) : "") +
       (canSession ? `<button type="button" class="primary" id="with-session">Run again with the saved session</button><span class="sub">In the demo the session is prepared for you; on a real site a person signs in once and saves it.</span>` : "") +
-      page + `</div><p class="error" id="handoff-error" role="alert"></p></div>` +
+      page + replayed + `</div><p class="error" id="handoff-error" role="alert"></p></div>` +
       (h.screenshot ? `<figure><img src="${shotUrl(h.screenshot)}" alt="The page where it stopped" width="244" height="152"><figcaption>${esc(host(h.url))}</figcaption></figure>` : "");
   }
   function renderEvidence() {
@@ -516,6 +540,7 @@
     document.querySelectorAll("#runs a").forEach((a) => a.setAttribute("aria-current", "false"));
   }
   function route() {
+    if (R) return R.sheet ? open(R.sheet.run.id) : showStart();
     const h = decodeURIComponent(location.hash.slice(1));
     if (h.startsWith("run/")) open(h.slice(4));
     else if (!S.config.can_start && S.runs.length && h !== "start") open(S.runs[0].id);  // read-only: show the latest run
@@ -587,7 +612,11 @@
       e.preventDefault();
       document.querySelector(`.frame[data-i="${S.current}"]`)?.focus({ preventScroll: true });
     });
-    window.addEventListener("hashchange", route);
+    if (!R) window.addEventListener("hashchange", route);
+  }
+  function freeze() {  // the replay: the form as the console shows it, but nothing in it can start a run; the task list can still be read
+    document.querySelectorAll("#start-form :is(input, select, textarea, button)").forEach((el) => { if (el.name !== "task") el.disabled = true; });
+    $("go").insertAdjacentHTML("afterend", `<span class="sub">${R.note}</span>`);
   }
 
   async function boot() {
@@ -602,6 +631,7 @@
     $("g-allow").innerHTML = `<span class="sub">Other demo sites it may load:</span>` + Object.entries(S.config.sites).filter(([k]) => k !== "outside")
       .map(([k, v]) => `<label class="check"><input type="checkbox" value="${esc(k)}"> ${esc(v.label.replace(/^the /, ""))}</label>`).join("");
     renderTasks(); renderAgents(); showKind(); wire();
+    if (R) freeze();
     await list();
     route();
   }
