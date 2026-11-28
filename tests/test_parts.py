@@ -159,3 +159,11 @@ def test_the_machine_line_names_the_cpu_model_not_just_the_architecture():
     if not names:
         pytest.skip("no CPU model name to read on this machine")
     assert describe()["cpu"] == names[0]
+
+
+def test_free_ports_are_all_different():
+    from browser_agent.sites.run import free_ports
+
+    for _ in range(20):
+        ports = free_ports(4)
+        assert len(set(ports)) == 4
