@@ -72,6 +72,12 @@ def task_to_dict(task: Task) -> dict[str, Any]:
     return asdict(task)
 
 
+def task_summary(t: Task) -> dict[str, Any]:
+    """A task as the console lists it (GET /api/tasks, and the replay's start page)."""
+    return {"id": t.id, "goal": t.goal, "kind": t.kind, "variant": t.variant or "normal", "start": t.start, "session": t.session,
+            "evidence": t.evidence.__dict__, "envelope": t.envelope.__dict__, "api": bool(t.api)}
+
+
 def task_from_dict(data: dict[str, Any]) -> Task:
     """The inverse of task_to_dict: a task stored with a run, so the run can be started again."""
     d = dict(data)

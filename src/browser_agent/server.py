@@ -36,7 +36,7 @@ from .goals import SESSIONS, SITES, build_task, evidence_for, read_goal
 from .runner import Runner, agent_label, agents, default_agent
 from .sessions import Sessions
 from .store import Store
-from .tasks import load_tasks, task_from_dict
+from .tasks import load_tasks, task_from_dict, task_summary
 
 WEB = Path(__file__).with_name("web")
 
@@ -107,8 +107,7 @@ def app(db: str | Path | Store, shots: str | Path, runner: Runner | None = None)
 
     @api.get("/api/tasks")
     def task_list() -> list[dict[str, Any]]:
-        return [{"id": t.id, "goal": t.goal, "kind": t.kind, "variant": t.variant or "normal", "start": t.start, "session": t.session,
-                 "evidence": t.evidence.__dict__, "envelope": t.envelope.__dict__, "api": bool(t.api)} for t in tasks()]
+        return [task_summary(t) for t in tasks()]
 
     @api.post("/api/goal")
     def goal(body: Goal) -> dict[str, Any]:

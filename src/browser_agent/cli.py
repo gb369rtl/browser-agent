@@ -6,6 +6,8 @@
     browser-agent measure [--llm p:m] [--repeats 3] [--only id,id] [--effort low] [--max-tokens-per-task N] [--out results/]
     browser-agent view [--port 8050]             the console read-only: past runs in data/runs.db, nothing started
     browser-agent session NAME URL               sign in to a site in a window and save the session, encrypted
+    browser-agent replay [--out _site]           the replay pages: a static site of the recorded runs in replay/
+    browser-agent replay --record                export the runs replay/replay.yaml names from data/runs.db into replay/data/
 
 Without --llm the agent is the rule-based stand-in (no key). With --llm, for example
 anthropic:claude-opus-5-5, the model's key comes from the environment.
@@ -76,12 +78,20 @@ def main(argv: list[str] | None = None) -> int:
     ss.add_argument("--list", action="store_true", help="list the saved sessions")
     ss.add_argument("--data", type=Path, default=DATA)
     ss.add_argument("--channel", default="auto", help="'auto' (Chrome if installed, else Playwright's Chromium), 'chromium' or 'chrome'")
+    rp = sub.add_parser("replay", help="the replay pages: a static site of recorded runs, built from replay/ (no server, no model)")
+    rp.add_argument("--out", type=Path, default=Path("_site"), help="where to write the site (default _site)")
+    rp.add_argument("--root", type=Path, default=Path("replay"), help="the replay folder, with replay.yaml and data/ (default replay)")
+    rp.add_argument("--record", action="store_true",
+                    help="instead, export the runs replay.yaml names from the run store into ROOT/data/ (screenshots as WebP, with Chromium)")
+    rp.add_argument("--data", type=Path, default=DATA, help="with --record: the run store's folder (default ./data, or BROWSER_AGENT_DATA)")
     args = p.parse_args(argv)
 
     if args.command == "serve":
         return serve(args)
     if args.command == "session":
         return save_session(args)
+    if args.command == "replay":
+        return replay(args)
 
     if args.command == "sites":
         from .sites.run import demo_sites
@@ -182,6 +192,22 @@ def save_session(args: argparse.Namespace) -> int:
         browser.close()
     path = sessions.save(args.name, state)
     print(f"saved {path} ({len(state.get('cookies', []))} cookies), encrypted with {KEY_VAR}")
+    return 0
+
+
+def replay(args: argparse.Namespace) -> int:
+    from . import replay as rp
+
+    try:
+        if args.record:
+            counts = rp.record(args.root, args.data / "runs.db", args.data / "runs")
+            print("recorded " + ", ".join(f"{v} {k}" for k, v in counts.items()) + f" into {args.root / 'data'}")
+            return 0
+        pages = rp.build(args.root, args.out)
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"browser-agent replay: {exc}", file=sys.stderr)
+        return 2
+    print(f"wrote {len(pages)} pages to {args.out}: " + ", ".join(p.name for p in pages))
     return 0
 
 

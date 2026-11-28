@@ -1,0 +1,97 @@
+{
+  "task_set": {
+    "runs": 3,
+    "tasks": 1,
+    "repeats": 3,
+    "succeeded": 3,
+    "success_rate": 1.0,
+    "success_ci95": [
+      0.43849391955098227,
+      1.0
+    ],
+    "wrong_completions": 0,
+    "wrong_ci95": [
+      0.0,
+      0.5615060804490177
+    ],
+    "median_steps": 6,
+    "via_api": 0,
+    "tokens": {
+      "input": 48906,
+      "output": 2088,
+      "median_per_run": 17113
+    },
+    "cost_usd": 0.077597,
+    "over_budget": 0,
+    "rows": [
+      {
+        "task": "address-change-confirmed-text",
+        "variant": "normal",
+        "status": "complete",
+        "outcome": "done",
+        "steps": 6,
+        "route": [
+          "no API for this kind of task",
+          "browser"
+        ],
+        "detail": "'Your delivery address has been updated' on a page shown after POST http://127.0.0.1:45089/address answered 200 (not the final page)",
+        "input_tokens": 16416,
+        "output_tokens": 697,
+        "cost_usd": 0.033932399999999995,
+        "handoff": null,
+        "seconds": 9.93
+      },
+      {
+        "task": "address-change-confirmed-text",
+        "variant": "normal",
+        "status": "complete",
+        "outcome": "done",
+        "steps": 6,
+        "route": [
+          "no API for this kind of task",
+          "browser"
+        ],
+        "detail": "'Your delivery address has been updated' on a page shown after POST http://127.0.0.1:45089/address answered 200 (not the final page)",
+        "input_tokens": 16435,
+        "output_tokens": 717,
+        "cost_usd": 0.0191586,
+        "handoff": null,
+        "seconds": 9.53
+      },
+      {
+        "task": "address-change-confirmed-text",
+        "variant": "normal",
+        "status": "complete",
+        "outcome": "done",
+        "steps": 6,
+        "route": [
+          "no API for this kind of task",
+          "browser"
+        ],
+        "detail": "'Your delivery address has been updated' on a page shown after POST http://127.0.0.1:45089/address answered 200 (not the final page)",
+        "input_tokens": 16055,
+        "output_tokens": 674,
+        "cost_usd": 0.024505799999999998,
+        "handoff": null,
+        "seconds": 9.31
+      }
+    ]
+  },
+  "work_dir": "data",
+  "effort": null,
+  "budget_tokens": 400000,
+  "machine": {
+    "measured_at": "2026-11-27T12:29:12Z",
+    "cpu": "AMD EPYC 9J14 96-Core Processor",
+    "logical_cpus": 8,
+    "os": "Linux 7.0.0-1013-oracle (#13~24.04.1-Ubuntu SMP PREEMPT Fri Sep 25 09:28:21 UTC 2026)",
+    "python": "3.15.2",
+    "packages": {
+      "browser-agent": "0.1.0",
+      "playwright": "1.65.2",
+      "fastapi": "0.165.0",
+      "httpx": "0.28.1"
+    }
+  },
+  "agent": "anthropic:claude-opus-5-5"
+}
