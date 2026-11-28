@@ -244,7 +244,7 @@ uv run browser-agent replay --record         # after new runs: export the runs r
 ## Tests
 
 ```sh
-uv run pytest     # 91 tests, about a minute; the browser ones run headless Chromium against the demo sites
+uv run pytest     # 92 tests, about a minute; the browser ones run headless Chromium against the demo sites
 ```
 
 ## Layout

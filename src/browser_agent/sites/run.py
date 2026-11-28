@@ -26,9 +26,22 @@ def port_free(port: int, host: str = "127.0.0.1") -> bool:
 
 
 def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    return free_ports(1)[0]
+
+
+def free_ports(n: int) -> list[int]:
+    """n different free ports. Every socket stays bound until all are chosen: closed one at a time, the OS
+    can hand the same port out twice, and two demo sites then fail to start on it."""
+    held = []
+    try:
+        for _ in range(n):
+            s = socket.socket()
+            held.append(s)
+            s.bind(("127.0.0.1", 0))
+        return [s.getsockname()[1] for s in held]
+    finally:
+        for s in held:
+            s.close()
 
 
 @contextmanager
@@ -37,7 +50,9 @@ def demo_sites(ports: dict[str, int] | None = None, host: str = "127.0.0.1") -> 
 
     host is the address they listen on (0.0.0.0 in a container). The URLs, which the tasks and
     the browser use, always name 127.0.0.1: the browser runs on the same machine as the sites."""
-    chosen = {name: (ports or {}).get(name) or free_port() for name in ("portal", "account", "reports", "outside")}
+    names = ("portal", "account", "reports", "outside")
+    spare = iter(free_ports(len(names)))
+    chosen = {name: (ports or {}).get(name) or next(spare) for name in names}
     outside = f"http://127.0.0.1:{chosen['outside']}"
     apps = {"portal": portal.make(outside), "account": account.make(outside), "reports": reports.make(), "outside": reports.make_outside()}
     servers, threads, urls = [], [], {}
