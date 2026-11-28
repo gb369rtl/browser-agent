@@ -4,7 +4,7 @@ Nothing here is estimated. Everything not yet measured is listed at the end.
 
 ## Time per task on the server, alone on the machine, 2026-11-27
 
-The 18 tasks with the rule-based stand-in (`browser-agent measure`), on the Linux server with nothing else running, so the times are the browser's, the gate's and the checker's work with no model in the loop: **median 0.90 s per task, longest 1.78 s** (invoice-second-page, which pages through a list), 15.5 s for all 18. All 18 ended correctly. A real model adds its own time per step on top; the Opus 5.5 and Haiku 5.5 runs above were taken on a shared machine, so their times are not reported. Raw files, including those model runs: [results/2026-11-27-server/](results/2026-11-27-server/).
+The 18 tasks with the rule-based stand-in (`browser-agent measure`), on the Linux server with nothing else running, so the times are the browser's, the gate's and the checker's work with no model in the loop: **median 0.90 s per task, longest 1.78 s** (invoice-second-page, which pages through a list), 15.5 s for all 18. All 18 ended correctly. Re-measured on 2026-11-28 after a click began waiting for a slow download (up to 3 s for the network to go quiet when none has started after 400 ms): median 0.91 s, longest 1.87 s, so the wait costs almost nothing when no download is coming. A real model adds its own time per step on top; the Opus 5.5 and Haiku 5.5 runs above were taken on a shared machine, so their times are not reported. Raw files, including those model runs: [results/2026-11-27-server/](results/2026-11-27-server/).
 
 ## Real models on the task set, 2026-11-27
 
