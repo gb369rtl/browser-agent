@@ -1,6 +1,8 @@
-# Tests on every push and pull request, with no keys: the agent is the rule-based stand-in and the
-# browser is Playwright's Chromium against the demo sites the tests start. A second job builds the
-# image and checks that the container answers /healthz.
+# Tests on every push and pull request, with no keys: the agent is the rule-based stand-in (or a fake
+# Anthropic server the tests start) and the browser is Playwright's Chromium against the demo sites.
+# A second job builds the image and checks that the container answers /healthz, as the console and in
+# public mode. A third builds the image on GitHub's arm64 runner, as the hosting server is ARM64, and
+# runs one task in it, so Chromium is known to work there; it pushes nothing.
 name: ci
 
 on:
@@ -45,4 +47,41 @@ jobs:
             sleep 2
           done
           docker logs browser-agent
+          exit 1
+      - name: Start it in public mode and check /healthz
+        run: |
+          docker run -d --name browser-agent-public --init -e PUBLIC_MODE=1 -p 127.0.0.1:8060:8050 browser-agent:dev
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8060/healthz | grep -q '"public":true'; then exit 0; fi
+            sleep 2
+          done
+          docker logs browser-agent-public
+          exit 1
+
+  docker-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - name: Build the image for linux/arm64 (nothing is pushed)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/arm64
+          load: true
+          push: false
+          tags: browser-agent:dev
+      - name: Run one task in it, with Playwright's Chromium on arm64
+        run: |
+          docker run --rm --init --shm-size 1g browser-agent:dev browser-agent run invoice-november | tee run.txt
+          grep -q ": complete " run.txt
+      - name: Start it in public mode and check /healthz
+        run: |
+          docker run -d --name browser-agent-public --init -e PUBLIC_MODE=1 -p 127.0.0.1:8050:8050 browser-agent:dev
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8050/healthz | grep -q '"public":true'; then exit 0; fi
+            sleep 2
+          done
+          docker logs browser-agent-public
           exit 1

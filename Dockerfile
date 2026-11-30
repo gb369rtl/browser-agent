@@ -1,7 +1,11 @@
 # browser-agent: the console on port 8050 and the three demo sites (8051-8053, outside site 8059),
-# with Playwright's own Chromium, so it needs no browser on the host.
+# with Playwright's own Chromium, installed at build time, so it needs no browser on the host.
+# It builds for linux/amd64 and linux/arm64 (CI builds both; Playwright's Chromium has an arm64 Linux build).
 #   docker build -t browser-agent:dev .
 #   docker compose up --build
+# The hosted version is the same image with PUBLIC_MODE=1: one port (8050), visitors bring their own key, the demo
+# sites listen on 127.0.0.1 inside the container only (see the README, "Hosting it publicly"):
+#   docker run -d --init -e PUBLIC_MODE=1 -p 127.0.0.1:8050:8050 browser-agent:dev
 FROM python:3.15-slim
 
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never \
