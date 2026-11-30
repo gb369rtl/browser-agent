@@ -3,7 +3,8 @@
 One action per model turn. After every action the page is read again, because a change
 can make old references point at something else. The run ends when the agent claims it
 is done (a claim the checker then tests), gives up, hits a stop that needs a person, or
-uses its 30 actions.
+reaches a limit: its 30 actions (fewer in public mode), a token budget, a cost cap, or a
+time limit, each checked between actions.
 
 A stop at a login or a bot check can be taken over: the run's state is held (`Paused`: the
 conversation, the step count, the browser's cookies, where it stopped), a person does the
@@ -71,7 +72,7 @@ class RunResult:
     run_id: str
     task_id: str
     route: list[str]
-    outcome: str  # done | gave_up | stopped | step_limit | budget | api | cancelled
+    outcome: str  # done | gave_up | stopped | step_limit | budget | time_limit | api | cancelled
     verdict: Verdict
     steps: int
     claim: str = ""
@@ -144,7 +145,8 @@ def _handoff(decision_kind: str, reason: str, url: str, screenshot: str | None, 
 def run_task(task: Task, llm: LLM, open_browser: Callable[..., Any], store: Store | None = None,
              adapters: dict[str, Callable[[], Any]] | None = None, max_steps: int = 30, state_client=None, enforce: bool = True,
              run_id: str | None = None, on_event: Emit | None = None, should_stop: Callable[[], bool] | None = None,
-             resume: Resume | None = None, effort: str | None = None, budget_tokens: int | None = None) -> RunResult:
+             resume: Resume | None = None, effort: str | None = None, budget_tokens: int | None = None,
+             budget_usd: float | None = None, time_limit: float | None = None, turn_max_tokens: int = TURN_MAX_TOKENS) -> RunResult:
     """enforce=False turns the action gate off. It exists only to measure what the gate prevents.
 
     on_event is told what happens as it happens ("route", "opened", "thinking", "step", "handoff"), for a live view;
@@ -152,7 +154,10 @@ def run_task(task: Task, llm: LLM, open_browser: Callable[..., Any], store: Stor
     resume goes on with a paused run (same run_id) instead of starting one: no route, the browser opened with the
     person's cookies at the page to go on from, and the conversation, steps and tokens carried on.
     effort is passed to the model ("low" ... "max"; None: the provider's default). budget_tokens stops the run once its
-    input and output tokens together pass it (outcome "budget"), so one task cannot spend without limit.
+    input and output tokens together pass it (outcome "budget"), so one task cannot spend without limit; budget_usd does
+    the same with its cost. time_limit (seconds) ends it between two actions once it has run that long (outcome
+    "time_limit"); a resumed run counts the time it ran before it stopped. turn_max_tokens caps each model turn.
+    After every model turn on_event gets "spend": the run's tokens and cost so far.
     """
     store = store or Store()
     run_id = run_id or uuid.uuid4().hex[:12]
@@ -161,7 +166,7 @@ def run_task(task: Task, llm: LLM, open_browser: Callable[..., Any], store: Stor
     t0 = time.perf_counter()
     if resume:
         return _drive(task, llm, open_browser, store, max_steps, state_client, enforce, run_id, emit, stopping, t0, resume.paused.route, resume,
-                      effort, budget_tokens)
+                      effort, budget_tokens, budget_usd, time_limit, turn_max_tokens)
     store.start(run_id, task, llm.spec)
     api = try_api(task, adapters or {}) if task.api else None
     route = api.route if api else ["no API for this kind of task", "browser"]
@@ -179,12 +184,14 @@ def run_task(task: Task, llm: LLM, open_browser: Callable[..., Any], store: Stor
         result = RunResult(run_id, task.id, route, "api", verdict, 0, claim="the API call succeeded", seconds=time.perf_counter() - t0)
         _finish(store, result, task)
         return result
-    return _drive(task, llm, open_browser, store, max_steps, state_client, enforce, run_id, emit, stopping, t0, route, None, effort, budget_tokens)
+    return _drive(task, llm, open_browser, store, max_steps, state_client, enforce, run_id, emit, stopping, t0, route, None, effort, budget_tokens,
+                  budget_usd, time_limit, turn_max_tokens)
 
 
 def _drive(task: Task, llm: LLM, open_browser: Callable[..., Any], store: Store, max_steps: int, state_client, enforce: bool, run_id: str,
            emit: Emit, stopping: Callable[[], bool], t0: float, route: list[str], resume: Resume | None, effort: str | None = None,
-           budget_tokens: int | None = None) -> RunResult:
+           budget_tokens: int | None = None, budget_usd: float | None = None, time_limit: float | None = None,
+           turn_max_tokens: int = TURN_MAX_TOKENS) -> RunResult:
     """The browser part of a run: open, then observe, decide, gate and act until the run ends or stops for a person."""
     p = resume.paused if resume else None
     if resume and resume.evidence is not None:
@@ -199,6 +206,8 @@ def _drive(task: Task, llm: LLM, open_browser: Callable[..., Any], store: Store,
     messages: list[Message] | None = None
     calls: tuple[Any, ...] = ()
     back_to = task.start  # the page before the latest action: where a resumed run goes on from
+    # the time left: a resumed run has already used some of it before it stopped for a person
+    deadline = None if time_limit is None else t0 + time_limit - (p.seconds if p else 0.0)
     opening = {"state": resume.state, "start": resume.url, "shots": p.shots, "downloads": p.downloads, "responses": p.responses} if resume else {}
     with open_browser(task, run_id, **opening) as browser:
         page = browser.read()
@@ -236,22 +245,34 @@ def _drive(task: Task, llm: LLM, open_browser: Callable[..., Any], store: Store,
             else:
                 task_json = json.dumps({"id": task.id, "kind": task.kind, "goal": task.goal, "inputs": task.inputs})
                 messages = [UserMessage(f"<task>{task_json}</task>\nGoal: {task.goal}{note}\n\n{page.text}")]
-            while n < max_steps:
+            while True:
+                if n >= max_steps:
+                    claim = f"stopped: the run used all {max_steps} of its actions"
+                    break
                 if stopping():
                     outcome, claim = "cancelled", "stopped by a person before it finished"
                     break
+                if deadline is not None and time.perf_counter() > deadline:
+                    outcome, claim = "time_limit", f"stopped: the run passed its time limit of {time_limit:g} seconds"
+                    break
                 emit("thinking", {"n": n + 1})
-                resp = llm.complete(system=SYSTEM, messages=messages, tools=TOOLS, max_tokens=TURN_MAX_TOKENS, effort=effort)
+                resp = llm.complete(system=SYSTEM, messages=messages, tools=TOOLS, max_tokens=turn_max_tokens, effort=effort)
                 tokens_in += resp.usage.input_tokens + resp.usage.cache_read_tokens + resp.usage.cache_write_tokens
                 tokens_out += resp.usage.output_tokens
                 cost = None if cost is None or resp.usage.cost_usd is None else cost + resp.usage.cost_usd
                 messages.append(resp.message)
+                emit("spend", {"input_tokens": tokens_in, "output_tokens": tokens_out, "cost_usd": cost, "cap_usd": budget_usd})
+                over = None
                 if budget_tokens and tokens_in + tokens_out > budget_tokens:
+                    over = ({"tokens": tokens_in + tokens_out, "budget": budget_tokens},
+                            f"stopped: the run used {tokens_in + tokens_out:,} tokens, over its budget of {budget_tokens:,}")
+                elif budget_usd is not None and cost is not None and cost > budget_usd:
+                    over = ({"cost_usd": round(cost, 6), "cap_usd": budget_usd}, f"stopped: the run cost ${cost:.4f}, over its cap of ${budget_usd:.2f}")
+                if over:
                     n += 1
-                    outcome, claim = "budget", f"stopped: the run used {tokens_in + tokens_out:,} tokens, over its budget of {budget_tokens:,}"
-                    emit("step", store.step(run_id, n, action="budget", args={"tokens": tokens_in + tokens_out, "budget": budget_tokens},
-                                            url=browser.url, page_hash=page.hash, result=claim, input_tokens=resp.usage.input_tokens,
-                                            output_tokens=resp.usage.output_tokens))
+                    outcome, claim = "budget", over[1]
+                    emit("step", store.step(run_id, n, action="budget", args=over[0], url=browser.url, page_hash=page.hash, result=claim,
+                                            input_tokens=resp.usage.input_tokens, output_tokens=resp.usage.output_tokens))
                     break
                 calls = resp.message.tool_calls
                 if not calls:
@@ -382,5 +403,5 @@ def _record_resume(store: Store, run_id: str, task: Task, resume: Resume, browse
 
 def _finish(store: Store, r: RunResult, task: Task) -> None:
     store.update(r.run_id, route=r.route, status=r.status, steps=r.steps, cost_usd=r.cost_usd, ended=time.time(), outcome=r.outcome,
-                 claim=r.claim or r.handoff or "", handoff=r.stop)
+                 claim=r.claim or r.handoff or "", handoff=r.stop, tokens_in=r.tokens[0], tokens_out=r.tokens[1])
     store.evidence(r.run_id, r.verdict.passed, r.verdict.detail, {**r.verdict.found, "answer": r.answer, "guard": r.guard_events})
