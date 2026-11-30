@@ -11,6 +11,10 @@
 
 Without --llm the agent is the rule-based stand-in (no key). With --llm, for example
 anthropic:claude-opus-5-5, the model's key comes from the environment.
+
+With PUBLIC_MODE=1, `serve` is the hosted version (public.py): visitors bring their own key, tasks
+stay on the demo sites (which then listen on 127.0.0.1 only), and runs live in memory and in a
+temporary folder, deleted with the visitor's session.
 """
 
 from __future__ import annotations
@@ -219,7 +223,33 @@ def _shown(host: str) -> str:
     return "127.0.0.1" if host in ("0.0.0.0", "::") else host
 
 
+def public_logging() -> None:
+    """Public mode: one log handler, on the root logger, that takes any key out of every line and traceback; uvicorn's
+    loggers go through it, and its access log (which prints query strings) is off: server.py writes its own."""
+    import logging
+
+    from .public import Redact
+
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    handler.addFilter(Redact())
+    root = logging.getLogger()
+    root.handlers = [handler]
+    root.setLevel(logging.INFO)
+    for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+        lg = logging.getLogger(name)
+        lg.handlers.clear()
+        lg.propagate = True
+    logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # it would log every call's URL
+    logging.getLogger("httpx2").setLevel(logging.WARNING)
+
+
 def serve(args: argparse.Namespace) -> int:
+    from . import public
+
+    if public.enabled():
+        return serve_public(args)
     import uvicorn
 
     from .measure import Harness
@@ -246,6 +276,50 @@ def serve(args: argparse.Namespace) -> int:
             uvicorn.run(app(store, args.data / "runs", runner), host=args.host, port=args.port, log_level="warning")
         finally:
             runner.close(timeout=10)
+    return 0
+
+
+def serve_public(args: argparse.Namespace) -> int:
+    """The hosted version: visitors' keys, the demo sites on localhost only, runs in memory, everything deleted with its session."""
+    import shutil
+    import tempfile
+
+    import uvicorn
+
+    from . import public
+    from .measure import Harness
+    from .runner import Runner
+    from .server import app
+    from .sites.run import demo_sites, port_free
+    from .store import Store
+
+    dropped = public.drop_server_credentials()
+    if dropped:
+        print(f"public mode: ignoring {', '.join(dropped)} from the environment; visitors bring their own key")
+    ports = site_ports(args.port)
+    busy = [f"{p} ({name})" for name, p in {"console": args.port}.items() if not port_free(p, args.host)]
+    busy += [f"{p} ({name})" for name, p in ports.items() if not port_free(p, "127.0.0.1")]
+    if busy:
+        print(f"browser-agent: these ports are in use: {', '.join(busy)}. Stop what holds them, or pass --port.", file=sys.stderr)
+        return 2
+    work = public.fresh_dir(Path(tempfile.gettempdir()) / "browser-agent-public")
+    store = Store(":memory:")  # runs are kept in memory only: a restart loses them, and the page says so
+    channel = None if args.channel == "chromium" else args.channel
+    with demo_sites(ports, host="127.0.0.1") as sites:  # inside the server only; visitors see them through the screenshots
+        harness = Harness(sites, work, store, headless=True, channel=channel, public=True)
+        runner = Runner(harness, store, drop_keys=True)
+        state = public.Public(store, runner, work / "runs").start()
+        public_logging()
+        print(f"public mode: the demo sites on 127.0.0.1 ports {', '.join(str(p) for p in ports.values())}, not exposed; "
+              f"limits: {public.LIMITS}")
+        print(f"console on http://{_shown(args.host)}:{args.port}/ (PUBLIC_MODE=1)", flush=True)
+        try:
+            uvicorn.run(app(store, work / "runs", runner, state), host=args.host, port=args.port, log_config=None, access_log=False,
+                        proxy_headers=False, server_header=False)
+        finally:
+            state.close()
+            runner.close(timeout=10)
+            shutil.rmtree(work, ignore_errors=True)
     return 0
 
 
