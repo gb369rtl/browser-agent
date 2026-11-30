@@ -9,12 +9,17 @@ A run that stopped at a login or a bot check is held for PAUSE_TTL (in memory: i
 cookies are credentials). A person can take it over in a browser window (takeover.py) or
 load the site's saved session, and resume it: the same run goes on from there, queued
 like any other.
+
+In public mode (public.py) a run carries its own limits (steps, seconds, a cost cap) and,
+when a visitor's key drives it, the key lives only as long as the run: a run that stops for
+a person lets go of it, and resuming needs the key again.
 """
 
 from __future__ import annotations
 
 import os
 import queue
+import secrets
 import threading
 import time
 import uuid
@@ -110,8 +115,12 @@ def agent_label(spec: str) -> str:
 
 
 def explain(exc: BaseException) -> str:
-    """A run that broke, in a sentence a person can act on."""
-    name, text = type(exc).__name__, (str(exc).strip().splitlines() or [""])[0][:240]
+    """A run that broke, in a sentence a person can act on. Never with a key in it."""
+    from .public import redact, say_api_error
+
+    if (said := say_api_error(exc)) is not None:
+        return said
+    name, text = type(exc).__name__, (redact(str(exc)).strip().splitlines() or [""])[0][:240]
     if "Executable doesn't exist" in str(exc) or "playwright install" in str(exc):
         return "The browser could not start: Playwright's Chromium is not installed. Run `uv run playwright install chromium`, then try again."
     if "Authentication" in name or "PermissionDenied" in name:
@@ -123,6 +132,15 @@ def explain(exc: BaseException) -> str:
     if "Connection" in name or "Timeout" in name:
         return f"Could not reach the model provider ({name}). Check the network, then try again."
     return f"The run broke before it finished: {name}" + (f": {text}" if text else "") + "."
+
+
+class KeyDropped(LLM):
+    """Stands in for a visitor's model while their run waits for a person: the key is not kept meanwhile."""
+
+    provider = "anthropic"
+
+    def _complete(self, **_: Any) -> Any:
+        raise RuntimeError("The key was let go while the run waited; resuming needs it again.")
 
 
 @dataclass
@@ -159,8 +177,12 @@ class Runner:
     KEEP = 50  # finished runs whose event logs stay in memory; older ones are read back from the store
     PAUSE_TTL = 30 * 60  # seconds a run stopped at a login or bot check can still be resumed
 
-    def __init__(self, harness: Any, store: Store, start: bool = True):
+    def __init__(self, harness: Any, store: Store, start: bool = True, drop_keys: bool = False):
+        """drop_keys (public mode): a run driven by a visitor's key lets go of it when it stops for a person."""
         self.h, self.store = harness, store
+        self.drop_keys = drop_keys
+        self.limits: dict[str, dict[str, Any]] = {}  # per run: max_steps, time_limit, budget_usd, turn_max_tokens
+        self.keys: dict[str, str] = {}  # public mode: the key of a run that is queued or running, held until it ends
         self.jobs: queue.Queue[tuple[str, Any, Any] | None] = queue.Queue()
         self.live: dict[str, Live] = {}
         self.current: str | None = None
@@ -191,11 +213,23 @@ class Runner:
     def waiting(self) -> int:
         return sum(1 for live in self.live.values() if not live.finished) - (1 if self.current else 0)
 
-    def submit(self, task: Task, agent: str, source: str) -> str:
-        llm = make_agent(agent)
-        run_id = uuid.uuid4().hex[:12]
+    def busy(self) -> bool:
+        """A run is going on or waiting for its turn (a run waiting for a person does not count)."""
+        return self.current is not None or self.waiting() > 0
+
+    def submit(self, task: Task, agent: str, source: str, *, llm: LLM | None = None, limits: dict[str, Any] | None = None,
+               key: str | None = None) -> str:
+        """llm: the model to use instead of the agent id's (public mode: built with the visitor's key, which is `key`)."""
+        from . import public
+
+        llm = llm or make_agent(agent)
+        run_id = uuid.uuid4().hex[:12] if not self.drop_keys else secrets.token_hex(12)  # public: unguessable as well as unique
         ahead = self.waiting() + (1 if self.current else 0)
-        self.store.start(run_id, task, llm.spec, status="queued", source=source)
+        self.limits[run_id] = dict(limits or {})
+        if key:
+            self.keys[run_id] = key
+            public.hold(key)
+        self.store.start(run_id, task, llm.spec, status="queued", source=source, cap_usd=(limits or {}).get("budget_usd"))
         live = Live()
         live.add("queued", {"ahead": ahead, "agent": agent_label(llm.spec)})
         self.live[run_id] = live
@@ -253,12 +287,17 @@ class Runner:
         with self._lock:
             self.windows[run_id] = window
 
-    def resume(self, run_id: str, how: str, save_session: bool = False) -> None:
+    def resume(self, run_id: str, how: str, save_session: bool = False, llm: LLM | None = None, key: str | None = None) -> None:
         """Queue the same run to go on: how is "takeover" (the window's cookies and page) or "session" (the saved session).
-        Raises LookupError or ValueError with a sentence, and leaves the run waiting, when it cannot."""
+        Raises LookupError or ValueError with a sentence, and leaves the run waiting, when it cannot.
+        llm and key (public mode): the visitor's model again, for a run that let go of their key while it waited."""
+        from . import public
+
         p = self._held(run_id)
         if p is None:
             raise LookupError("This run is not waiting for a person any more, so it cannot be resumed. Start it again.")
+        if isinstance(p.llm, KeyDropped) and llm is None:
+            raise ValueError("Your key is needed again to go on: it is not kept while a run waits. Type it above, then resume.")
         if how == "takeover":
             w = self.windows.get(run_id)
             if w is None:
@@ -287,6 +326,11 @@ class Runner:
             raise ValueError("Resume with the take-over window or with the saved session.")
         with self._lock:
             self.paused.pop(run_id, None)
+        if llm is not None and isinstance(p.llm, KeyDropped):
+            p.llm = llm
+            if key:
+                self.keys[run_id] = key
+                public.hold(key)
         evidence = None
         if p.task.evidence.kind == "impossible":  # it could only stop before; with the step done, check what the goal asks for
             from .goals import evidence_for, read_goal
@@ -309,6 +353,22 @@ class Runner:
         live.add("cancelling", {})
         return True
 
+    def forget(self, run_id: str) -> None:
+        """Let go of everything held in memory for a run (public mode, when its visitor's session ends)."""
+        from .public import release
+
+        live = self.live.get(run_id)
+        if live is not None and not live.finished:
+            live.cancel = True
+        with self._lock:
+            self.paused.pop(run_id, None)
+            if (w := self.windows.pop(run_id, None)):
+                w.discard()
+        if live is None or live.finished:
+            self.live.pop(run_id, None)
+            self.limits.pop(run_id, None)
+        release(self.keys.pop(run_id, None))
+
     def _prune(self) -> None:
         done = [k for k, v in self.live.items() if v.finished]
         for k in done[: max(0, len(done) - self.KEEP)]:
@@ -322,17 +382,24 @@ class Runner:
             live = self.live.get(run_id) or Live()
             if live.cancel:
                 self.store.update(run_id, status="cancelled", outcome="cancelled", claim="cancelled before it started", ended=time.time())
+                from .public import release
+
+                release(self.keys.pop(run_id, None))
+                job = task = llm = None
                 live.finish(self.store.run(run_id))
                 continue
             self.current = run_id
             live.add("running", {})
             stop: Callable[[], bool] = lambda live=live: live.cancel  # noqa: E731
+            limits = self.limits.get(run_id, {})
             try:
                 if isinstance(task, Resume):
-                    result = self.h.resume(task, run_id=run_id, on_event=live.add, should_stop=stop)
+                    result = self.h.resume(task, run_id=run_id, on_event=live.add, should_stop=stop, **limits)
                 else:
-                    result = self.h.run(task, llm, run_id=run_id, on_event=live.add, should_stop=stop)
+                    result = self.h.run(task, llm, run_id=run_id, on_event=live.add, should_stop=stop, **limits)
                 if result.paused is not None:
+                    if self.drop_keys and result.paused.llm.provider == "anthropic":
+                        result.paused.llm = KeyDropped(result.paused.llm.model)
                     with self._lock:
                         self.paused[run_id] = result.paused
             except Exception as exc:  # the run broke (a provider error, a browser that would not start): record it, keep serving
@@ -341,4 +408,9 @@ class Runner:
                 live.add("error", {"message": message})
             finally:
                 self.current = None
+                if (key := self.keys.pop(run_id, None)):
+                    from .public import release
+
+                    release(key)
+                job = task = llm = None  # the run's model, and with it any visitor's key, is let go here
             live.finish(self.store.run(run_id))

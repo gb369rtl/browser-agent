@@ -11,6 +11,7 @@
 <a class="skip" href="#main">Skip to the sheet</a>
 <header class="rebate" aria-label="What is in use">
   <span class="mark">BROWSER AGENT</span>
+  <span id="cfg-live" hidden><span class="k">LIVE</span> running on this server now</span>
   <span><span class="k">AGENT</span> <span id="cfg-agent">…</span></span>
   <span><span class="k">BROWSER</span> <span id="cfg-browser">…</span></span>
   <span><span class="k">SITES</span> <span id="cfg-sites">…</span></span>
@@ -20,16 +21,26 @@
     <a class="new" id="new" href="#start">Start a task</a>
     <h1 id="runs-title">Runs</h1>
     <ul id="runs" aria-labelledby="runs-title"></ul>
+    <div class="session" id="session" hidden>
+      <p>Your runs, screenshots and downloads are kept for this session only: deleted when you end it, or after
+        <span id="idle-min">30</span> minutes without a visit.</p>
+      <button type="button" class="plain" id="end-session">End session and delete my runs</button>
+    </div>
   </nav>
   <main id="main" tabindex="-1">
     <section id="start" class="start" hidden aria-labelledby="start-title">
       <h2 id="start-title">Start a task</h2>
+      <p class="intro" id="public-intro" hidden>Give the agent a task on three invented demo sites served inside this server: a
+        supplier portal, an account site and a reports site. Its browser can reach those and nothing else; you watch it through
+        its screenshots, with the gate's word on every action and the checker's verdict at the end.</p>
+      <p class="notice" id="lost" role="status" hidden></p>
+      <p class="busy" id="busy" role="status" hidden></p>
       <p class="hint" id="readonly" hidden>This console was started read-only (<code>browser-agent view</code>), so it shows past runs only. Start it with <code>browser-agent serve</code> to run tasks.</p>
       <form id="start-form" novalidate>
         <fieldset class="mode">
           <legend class="sr">Where the task comes from</legend>
-          <label><input type="radio" name="mode" value="set" checked> From the task set</label>
-          <label><input type="radio" name="mode" value="goal"> Type a goal</label>
+          <label><input type="radio" name="mode" value="set" checked> <span id="mode-set-label">From the task set</span></label>
+          <label><input type="radio" name="mode" value="goal"> <span id="mode-goal-label">Type a goal</span></label>
         </fieldset>
 
         <div id="mode-set" class="panel">
@@ -88,18 +99,37 @@
           </fieldset>
         </div>
 
-        <fieldset class="group agent">
+        <fieldset class="group agent" id="agent-group">
           <legend>Agent</legend>
           <div class="row">
             <label class="field">Who decides each action <select id="agent"></select></label>
             <label class="field" id="model-row" hidden>Model <input id="model" class="mono" spellcheck="false" placeholder="model id"></label>
           </div>
+          <div class="key" id="key-panel" hidden>
+            <div class="row">
+              <label class="field key-field">Your Anthropic API key
+                <input id="key" type="password" class="mono" autocomplete="off" spellcheck="false" placeholder="sk-ant-…"></label>
+              <button type="button" class="plain" id="check-key">Check key</button>
+              <label class="field">Model <select id="pub-model"></select></label>
+              <label class="field cap">Cost cap for the run
+                <span class="money"><span aria-hidden="true">$</span><input id="cap" class="mono" type="number" min="0.01" max="2" step="0.05"
+                  value="0.50" inputmode="decimal" aria-label="Cost cap per run, in US dollars"></span></label>
+            </div>
+            <p class="keyline">Used only for this session, sent only to Anthropic, never stored or logged.
+              <a href="https://console.anthropic.com/" target="_blank" rel="noopener">Get a key at console.anthropic.com</a></p>
+            <p class="keyline">No key? <button type="button" class="link" id="no-key">Use the stand-in</button>: scripted rules, not a model,
+              and free.</p>
+            <p class="key-state" id="key-state" aria-live="polite"></p>
+            <p class="hint" id="estimate"></p>
+          </div>
           <p class="note" id="agent-note"></p>
         </fieldset>
         <div class="go">
           <button type="submit" class="primary" id="go">Start</button>
+          <button type="button" class="plain" id="try-stand-in" hidden>Try without a key</button>
           <p class="error" id="start-error" role="alert"></p>
         </div>
+        <p class="limits" id="limits" hidden></p>
       </form>
     </section>
 

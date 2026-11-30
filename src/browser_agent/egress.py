@@ -39,6 +39,7 @@ class Egress:
         self.allowed = {hp for o in origins if (hp := host_port(o.rstrip("/")))}
         self.port = 0
         self._refused: list[str] = []
+        self.connected: list[str] = []  # every host:port it opened a connection to, in order (what actually left the proxy)
         self._lock = threading.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
@@ -133,6 +134,8 @@ class Egress:
             self._refuse(label)
             await self._answer(writer, 403, f"{label} is not on this task's allowed list")
             return
+        with self._lock:
+            self.connected.append(key.lower())
         try:
             up_reader, up_writer = await asyncio.wait_for(asyncio.open_connection(host, port), 10)
         except (OSError, TimeoutError):

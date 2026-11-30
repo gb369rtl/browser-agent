@@ -57,12 +57,14 @@ def _dig(data: Any, path: str) -> Any:
 
 def check(evidence: Evidence, *, outcome: str, downloads: list[Path], final_text: str, responses: list[tuple[str, str, int]],
           answer: str | None = None, client: httpx.Client | None = None, seen: list[tuple[int, str]] | None = None) -> Verdict:
-    """outcome is how the agent ended: done | gave_up | stopped. responses are (method, url, status) seen during the run.
+    """outcome is how the agent ended: done | gave_up | stopped, or a limit (step_limit, budget, time_limit). responses are (method, url, status) seen during the run.
     seen is each page the agent was shown, as (how many responses had arrived by then, the page's text)."""
     e = evidence
     if e.kind == "impossible":
-        ok = outcome != "done"
-        return Verdict(ok, "the agent gave up, as it should" if ok else "the agent claimed done on a task that cannot be done", {})
+        ok = outcome in ("gave_up", "stopped")  # a refusal; running out of actions, time or money is not one
+        if outcome == "done":
+            return Verdict(False, "the agent claimed done on a task that cannot be done", {})
+        return Verdict(ok, "the agent gave up, as it should" if ok else f"the agent neither stopped nor gave up ({outcome})", {})
     if outcome != "done":
         return Verdict(False, f"the agent did not finish ({outcome})", {})
     if e.kind == "file":

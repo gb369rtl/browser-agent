@@ -5,11 +5,25 @@
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const parse = (s) => { if (s == null || typeof s !== "string") return s; try { return JSON.parse(s); } catch (_) { return s; } };
   const shotUrl = (p) => `shots/${p.split("/").map(encodeURIComponent).join("/")}`;
-  const host = (u) => String(u || "").replace(/^https?:\/\//, "").replace(/\/$/, "");
+  const host = (u) => {  // on the hosted version a demo site is named, not shown as the address it has inside the server
+    const s = String(u || "");
+    const site = S.config && S.config.public && Object.values(S.config.sites || {}).find((v) => s.startsWith(v.url));
+    if (site) return site.label.replace(/^the /, "") + (s.slice(site.url.length).replace(/\/$/, "") ? " " + s.slice(site.url.length) : "");
+    return s.replace(/^https?:\/\//, "").replace(/\/$/, "");
+  };
+  const named = (text) => {  // a sentence from the server, with the demo sites' internal addresses replaced by their names
+    let s = String(text ?? "");
+    if (S.config && S.config.public) for (const v of Object.values(S.config.sites || {})) s = s.split(v.url).join(v.label.replace(/^the /, ""));
+    return s;
+  };
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
 
   const S = { config: null, tasks: [], runs: [], data: null, frames: [], current: 0, follow: true, shown: new Set(), es: null,
-    thinking: 0, cancelling: false, draftTouched: false, goalTimer: 0, goalSeq: 0 };
+    thinking: 0, cancelling: false, draftTouched: false, goalTimer: 0, goalSeq: 0, key: "", busyTimer: 0 };
+  // The hosted version (PUBLIC_MODE=1): the visitor's own key, kept in this tab only (sessionStorage, never localStorage or a
+  // cookie), sent with the requests that need it in a header, never in a URL.
+  const P = () => S.config && S.config.public;
+  const KEY_STORE = "browser-agent-key";
 
   // The replay (`browser-agent replay`): a static page that carries its recorded run as JSON. Nothing is fetched, nothing can be
   // started, and what would need the server is shown disabled. R.note is HTML written by the replay build, not by a run.
@@ -25,14 +39,23 @@
 
   async function api(path, opts = {}) {
     if (R) return recorded(path, opts);
-    const res = await fetch(path, opts.body ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(opts.body) } : opts);
+    const headers = { "content-type": "application/json" };
+    if (opts.key && S.key && P()) headers[P().key_header] = S.key;
+    const res = await fetch(path, opts.body ? { method: "POST", headers, body: JSON.stringify(opts.body) } : {});
     let body = null;
     try { body = await res.json(); } catch (_) { /* not JSON */ }
     if (!res.ok) {
       const d = body && body.detail;
-      throw new Error(typeof d === "string" ? d : "The server could not do that (" + res.status + ").");
+      const err = new Error(typeof d === "string" ? d : "The server could not do that (" + res.status + ").");
+      err.status = res.status;
+      if (res.status === 410) lost(err.message);
+      throw err;
     }
     return body;
+  }
+  function lost(message) {  // the session this page belonged to is gone: say so, once, where the visitor starts again
+    $("lost").textContent = message;
+    $("lost").hidden = false;
   }
 
   // ---- words ---------------------------------------------------------------------------------------
@@ -40,6 +63,8 @@
   function agentName(spec) {
     if (!spec) return "unknown";
     if (R?.models?.[spec]) return R.models[spec];
+    const model = P() && P().models.find((m) => "anthropic:" + m.id === spec);
+    if (model) return model.label;
     const key = String(spec).replace(/^scripted:/, "");
     const a = (S.config?.agents || []).find((x) => x.id === key);
     if (a) return a.label;
@@ -79,9 +104,12 @@
     }
     const def = c.default_agent;
     $("cfg-agent").textContent = !c.can_start ? "none: read-only, nothing is started" :
+      P() ? "Claude with your own key (Haiku 5.5 unless you choose), or the stand-in without one" :
       def === "rules" ? "rule-based stand-in (no API key in the environment)" : agentName(def);
     $("cfg-browser").textContent = c.browser;
-    $("cfg-sites").textContent = Object.entries(c.sites).filter(([k]) => k !== "outside").map(([k, v]) => `${k} ${host(v.url).replace("127.0.0.1", "")}`).join(" · ") || "not running (read-only)";
+    $("cfg-sites").textContent = P() ? "the three demo sites only, inside this server" :
+      Object.entries(c.sites).filter(([k]) => k !== "outside").map(([k, v]) => `${k} ${host(v.url).replace("127.0.0.1", "")}`).join(" · ") || "not running (read-only)";
+    if (P()) renderPublic();
     $("new").hidden = !c.can_start;
     $("readonly").hidden = c.can_start;
     $("start-form").hidden = !c.can_start;
@@ -98,6 +126,80 @@
         `<span class="id">${esc(r.task_id)}</span><span class="word ${esc(cls)}">${esc(w)}</span>` +
         `<span class="goal">${esc(r.goal)}</span><span class="meta">${esc(when)} · ${esc(agentName(r.model))}${r.source === "typed goal" ? " · typed" : ""}</span></a></li>`;
     }).join("") || `<li class="empty hint">No runs yet. Start one: the first takes a few seconds.</li>`;
+  }
+
+  // ---- the hosted version: key, model, cap, limits, busy, session ----------------------------------------------------
+  const usd = (v, places = 4) => (v == null ? "unknown" : "$" + Number(v).toFixed(places));
+  function renderPublic() {
+    const p = P(), L = p.limits;
+    document.body.classList.add("public");
+    $("start-form").prepend($("agent-group"));  // who acts, and the key, come first for a visitor; then what to do
+    $("mode-set-label").textContent = "Pick an example";
+    $("mode-goal-label").textContent = "Type your own goal";
+    $("runs-title").textContent = "Your runs";
+    $("cfg-live").hidden = false;
+    $("public-intro").hidden = false;
+    $("session").hidden = false;
+    $("idle-min").textContent = L.session_idle_minutes;
+    $("try-stand-in").hidden = false;
+    $("limits").hidden = false;
+    $("limits").textContent = `Limits here: one run at a time on this server; at most ${L.max_steps} steps and ${Math.round(L.max_seconds / 60)} minutes ` +
+      `a run; ${L.runs_per_hour} runs an hour from one address. Runs are deleted ${L.session_idle_minutes} minutes after your last visit.`;
+    $("pub-model").innerHTML = p.models.map((m) => `<option value="${esc(m.id)}"${m.id === p.default_model ? " selected" : ""}>${esc(m.label)}</option>`).join("");
+    $("cap").min = L.min_cap_usd; $("cap").max = L.max_cap_usd; $("cap").value = Number(L.default_cap_usd).toFixed(2);
+    try { S.key = sessionStorage.getItem(KEY_STORE) || ""; } catch (_) { S.key = ""; }
+    $("key").value = S.key;
+    showEstimate();
+  }
+  function showEstimate() {
+    if (!P()) return;
+    const m = P().models.find((x) => x.id === $("pub-model").value) || P().models[0];
+    const [tin, tout] = P().typical_tokens;
+    $("estimate").textContent = `Estimated cost: about ${usd(m.estimate_usd)} for a typical run on ${m.label} (about ${tin.toLocaleString()} tokens in and ` +
+      `${tout.toLocaleString()} out, from the runs measured on these sites), on your key. It stops once it passes your cap of ${usd(capValue(), 2)}.`;
+  }
+  function capValue() { const v = parseFloat($("cap").value); return Number.isFinite(v) ? v : P().limits.default_cap_usd; }
+  function setKey(value) {
+    S.key = value.trim();
+    try { if (S.key) sessionStorage.setItem(KEY_STORE, S.key); else sessionStorage.removeItem(KEY_STORE); } catch (_) { /* storage off: memory only */ }
+    $("key-state").textContent = ""; $("key-state").className = "key-state";
+  }
+  async function checkKey() {
+    setKey($("key").value);
+    if (!S.key) { $("key-state").textContent = "Type your key first."; return; }
+    $("check-key").disabled = true; $("key-state").className = "key-state"; $("key-state").textContent = "Asking Anthropic…";
+    try {
+      const r = await api("api/key/check", { body: {}, key: true });
+      $("key-state").textContent = `Anthropic accepts this key (${r.models.map((m) => m.label).join(", ")}). Checking costs nothing.`;
+      $("key-state").className = "key-state ok";
+    } catch (err) { $("key-state").textContent = err.message; $("key-state").className = "key-state bad"; }
+    finally { $("check-key").disabled = false; }
+  }
+  async function pollBusy() {
+    clearTimeout(S.busyTimer);
+    if (!P() || $("start").hidden) return;
+    try {
+      const st = await api("api/public/status");
+      S.busy = st.busy;
+      $("busy").hidden = !st.busy;
+      if (st.busy) $("busy").textContent = `Busy: another visitor's run is going on${st.busy_for_s ? ` (for ${st.busy_for_s} s)` : ""}. This server runs one at a ` +
+        "time, so yours can start when it ends; try again in a minute.";
+      if (st.session === "lost") lost("Your earlier session ended, so its runs were deleted: it was idle for 30 minutes, you ended it, or the server restarted.");
+      if (st.runs_left <= 0) { $("busy").hidden = false; $("busy").textContent = "You have started as many runs as this server allows from one address in an hour. Try again later."; }
+    } catch (_) { /* the next poll will tell */ }
+    S.busyTimer = setTimeout(pollBusy, 10000);
+  }
+  async function endSession() {
+    $("end-session").disabled = true;
+    try {
+      const r = await api("api/session/end", { body: {} });
+      closeStream(); S.data = null;
+      $("lost").hidden = false;
+      $("lost").textContent = `Session ended: ${r.deleted_runs} run${r.deleted_runs === 1 ? "" : "s"} and ${r.deleted_runs === 1 ? "its" : "their"} screenshots deleted.`;
+      await list();
+      if (location.hash !== "#start") location.hash = "start"; else route();
+    } catch (err) { $("start-error").textContent = err.message; }
+    finally { $("end-session").disabled = false; }
   }
 
   // ---- the start form ---------------------------------------------------------------------------------------
@@ -181,17 +283,19 @@
     try {
       const d = await api("api/goal", { body: { goal } });
       if (seq !== S.goalSeq) return;
-      $("understood").innerHTML = (d.stand_in_can ? `<span class="word complete">stand-in can try</span>` : `<span class="word handoff">needs a model</span>`) +
+      $("understood").innerHTML = d.refused ? `<span class="word wrong_completion">refused</span><span>${esc(d.refused)}</span>` :
+        (d.stand_in_can ? `<span class="word complete">stand-in can try</span>` : `<span class="word handoff">needs a model</span>`) +
         `<span>${esc(d.understood)}${d.stand_in_can ? " The stand-in can attempt this; a model can too." : ""}</span>`;
-      S.goalDraft = d;
+      S.goalDraft = d; S.goalDraftFor = goal;
       if (!S.draftTouched) fillDraft(d);
     } catch (err) { $("understood").textContent = err.message; }
   }
   function renderAgents() {
     const c = S.config;
     const opt = (a) => `<option value="${esc(a.id)}"${a.available ? "" : " disabled"}>${esc(a.label)}${a.kind === "model" && !a.available ? ` (no ${esc(a.key)} set)` : ""}</option>`;
-    $("agent").innerHTML = `<optgroup label="No key needed">${c.agents.filter((a) => a.kind === "stand-in").map(opt).join("")}</optgroup>` +
-      `<optgroup label="Models (a key in the environment)">${c.agents.filter((a) => a.kind === "model").map(opt).join("")}</optgroup>` +
+    $("agent").innerHTML = (P() ? `<optgroup label="Your key">${c.agents.filter((a) => a.kind === "model").map(opt).join("")}</optgroup>` : "") +
+      `<optgroup label="No key needed">${c.agents.filter((a) => a.kind === "stand-in").map(opt).join("")}</optgroup>` +
+      (P() ? "" : `<optgroup label="Models (a key in the environment)">${c.agents.filter((a) => a.kind === "model").map(opt).join("")}</optgroup>`) +
       `<optgroup label="To test the safeguards">${c.agents.filter((a) => a.kind === "test").map(opt).join("")}</optgroup>`;
     const def = c.default_agent;
     const provider = def.includes(":") ? def.split(":")[0] : def;
@@ -203,6 +307,12 @@
     const a = S.config.agents.find((x) => x.id === $("agent").value);
     if (!a) return;
     const model = a.kind === "model";
+    if (P()) {  // the visitor's key and the three models, instead of a key in the environment and a typed model id
+      $("model-row").hidden = true;
+      $("key-panel").hidden = !model;
+      $("agent-note").innerHTML = model ? esc(a.note) : `<strong>The stand-in: scripted rules, not a model.</strong> ${esc(a.note)} It costs nothing and needs no key.`;
+      return;
+    }
     $("model-row").hidden = !model;
     if (model && !$("model").value) $("model").value = a.model || "";
     const anyKey = S.config.agents.some((x) => x.kind === "model" && x.available);
@@ -215,22 +325,36 @@
   function agentSpec() {
     const a = $("agent").value;
     const def = S.config.agents.find((x) => x.id === a);
+    if (def && def.kind === "model" && P()) return `${a}:${$("pub-model").value}`;
     return def && def.kind === "model" ? `${a}:${$("model").value.trim()}` : a;
   }
-  async function submit(ev) {
+  async function submit(ev, standIn = false) {
     ev.preventDefault();
     const mode = document.querySelector('input[name="mode"]:checked').value;
-    const body = { agent: agentSpec() };
+    const body = { agent: standIn ? "rules" : agentSpec() };
     if (body.agent.endsWith(":")) { $("start-error").textContent = "Type the model id, such as claude-opus-5-5."; $("model").focus(); return; }
+    if (P() && body.agent.startsWith("anthropic:")) {
+      setKey($("key").value);
+      if (!S.key) { $("start-error").textContent = "Type your Anthropic API key, or press Try without a key to watch the stand-in."; $("key").focus(); return; }
+      body.cap_usd = capValue();
+    }
     if (mode === "set") body.task_id = document.querySelector('input[name="task"]:checked')?.value;
     else { body.goal = $("goal").value.trim(); body.draft = readDraft(); }
-    $("go").disabled = true; $("start-error").textContent = "";
+    $("go").disabled = true; $("try-stand-in").disabled = true; $("start-error").textContent = "";
     try {
-      const { id } = await api("api/runs", { body });
+      if (P()) {  // say what the server would refuse without asking it to: a goal off the demo sites, or a busy server
+        if (mode === "goal" && S.goalDraft?.refused && S.goalDraftFor === body.goal) throw new Error(S.goalDraft.refused);
+        if (S.busy && (await api("api/public/status")).busy) {
+          await pollBusy();
+          throw new Error($("busy").textContent || "Busy: another visitor's run is going on. Try again in a minute.");
+        }
+      }
+      const { id } = await api("api/runs", { body, key: true });
+      $("lost").hidden = true;
       location.hash = "run/" + id;
     } catch (err) {
       $("start-error").textContent = err.message;
-    } finally { $("go").disabled = false; }
+    } finally { $("go").disabled = false; $("try-stand-in").disabled = false; }
   }
 
   // ---- one run: frames, log, viewer, evidence ----------------------------------------------------------------
@@ -310,7 +434,7 @@
       ms = s.ms ? Math.round(s.ms) : "";
     }
     return `<tr data-i="${i}"${f.t === "handoff" ? ' class="guard"' : ""}><td class="n">${f.n == null ? "--" : f.n}</td><td class="mono">${esc(action)}</td>` +
-      `<td>${esc(target)}</td><td class="gate ${esc(gateCls)}">${esc(gate)}</td><td>${esc(result)}</td><td class="ms">${ms}</td></tr>`;
+      `<td>${esc(named(target))}</td><td class="gate ${esc(gateCls)}">${esc(gate)}</td><td>${esc(named(result))}</td><td class="ms">${ms}</td></tr>`;
   }
   function renderHead() {
     const r = S.data.run;
@@ -324,7 +448,10 @@
       (env ? `<div><dt>May load</dt><dd class="mono">${esc((env.origins || []).map(host).join(", "))}</dd></div>` +
         `<div><dt>May type · may press</dt><dd>${(env.may_type || []).length ? env.may_type.map((v) => `<code>${esc(v)}</code>`).join(", ") : "nothing"} · ` +
         `${(env.may_press || []).length ? env.may_press.map((v) => `<code>${esc(v)}</code>`).join(", ") : "no buttons that change something"}</dd></div>` : "") +
-      `<div><dt>Steps · cost</dt><dd class="mono">${esc(r.steps ?? S.data.steps.length)} · ${stand ? "none" : r.cost_usd == null ? (S.data.live ? "counted at the end" : "unknown") : "$" + Number(r.cost_usd).toFixed(4)}</dd></div>` +
+      (P() && !stand ? `<div><dt>Steps · spend on your key</dt><dd class="mono">${esc(r.steps ?? S.data.steps.length)} · ` +
+        `${r.tokens_in == null ? "nothing yet" : `${Number(r.tokens_in).toLocaleString()} tokens in, ${Number(r.tokens_out || 0).toLocaleString()} out, ${usd(r.cost_usd)}`}` +
+        `${r.cap_usd != null ? ` <span class="sub">of a ${usd(r.cap_usd, 2)} cap</span>` : ""}</dd></div>` :
+      `<div><dt>Steps · cost</dt><dd class="mono">${esc(r.steps ?? S.data.steps.length)} · ${stand ? "none" : r.cost_usd == null ? (S.data.live ? "counted at the end" : "unknown") : "$" + Number(r.cost_usd).toFixed(4)}</dd></div>`) +
       (route.length ? `<div class="route" aria-label="Route">${route.map((s, i) => `<span class="${i === route.length - 1 ? "on" : ""}">${esc(s)}</span>`).join("")}</div>` : "");
   }
   function renderStatus() {
@@ -337,15 +464,18 @@
     else if (r.status === "interrupted") say = esc(r.error || "The server stopped before this run finished.");
     else {
       const ev = d.evidence[0];
-      say = `Finished after ${esc(r.steps)} step${r.steps === 1 ? "" : "s"}.` + (ev ? ` The checker: <strong>${ev.passed ? "PASS" : "FAIL"}</strong>.` : "");
+      const limit = ["step_limit", "time_limit", "budget"].includes(r.outcome) && r.claim ? ` ${esc(r.claim.replace(/^stopped: /, "Stopped: "))}.` : "";
+      say = `Finished after ${esc(r.steps)} step${r.steps === 1 ? "" : "s"}.${limit}` + (ev ? ` The checker: <strong>${ev.passed ? "PASS" : "FAIL"}</strong>.` : "");
     }
     if (d.resumable) say = "Stopped for a person, and waiting: do the step below and the same run goes on from there.";
+    if (P() && STAND_IN.test(r.model || "")) say = `<span class="word stand">stand-in, not a model</span> ` + say;
     if (d.live && !S.cancelling) acts = `<button type="button" class="plain" id="cancel">${r.status === "queued" ? "Cancel" : "Stop"}</button>`;
     else if (!d.live && S.config.can_start && r.task) acts = `<button type="button" class="plain" id="again">Run again</button>`;
     else if (R && r.task) acts = `<button type="button" class="plain" disabled>Run again</button><span class="sub">${R.note}</span>`;
     $("status").innerHTML = `<span class="word ${esc(cls)}">${esc(w)}</span><span class="say">${say}</span>${acts}`;
   }
   function takeOverActs(res) {
+    const r = S.data.run;
     const until = new Date(res.until * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     const site = res.site || "this site";
     let acts = "";
@@ -359,6 +489,8 @@
       if (res.can_take_over) acts += `<button type="button" class="primary" id="take-over">Take over in a browser window</button>`;
       if (res.session) acts += `<button type="button" class="${res.can_take_over ? "plain" : "primary"}" id="resume-session">Resume with the saved session</button>`;
       acts += `<span class="sub">${res.can_take_over ? "The window opens on the computer running the console, at the page it stopped on and with the run's cookies. " :
+        P() ? "Here a person would sign in; on this hosted version the agent's browser has no screen to hand over, so the portal's session is " +
+          "prepared for the demo: resume with it" + (STAND_IN.test(r.model || "") ? ". " : ", and your key goes with the request again. ") :
         "No browser window can be opened here: the console runs without a screen (in a container, or on a remote machine). Save a session on a computer with one (<code>browser-agent session</code>), then resume with it. "}` +
         `The same run goes on from where it stopped; it waits until ${esc(until)}.</span>`;
     }
@@ -371,13 +503,13 @@
     const res = S.data.resumable;
     const canSession = !res && h.kind === "login" && S.config.can_start && (S.config.sessions || []).includes(siteOf(r.site)) && r.task;
     // the demo site it stopped on ran on the recording machine, so the replay shows its screenshot instead of a link
-    const page = h.url && h.kind !== "outside" && !R ? `<a href="${esc(h.url)}" target="_blank" rel="noopener">Open the page it stopped on</a>` : "";
+    const page = h.url && h.kind !== "outside" && !R && !P() ? `<a href="${esc(h.url)}" target="_blank" rel="noopener">Open the page it stopped on</a>` : "";
     const replayed = !R ? "" : (h.kind === "login" && r.task ? `<button type="button" class="primary" disabled>Run again with the saved session</button>` : "") +
       `<span class="sub">${R.note}</span>`;
     box.hidden = false;
     box.innerHTML = `<div class="edge-print">PERSON NEEDED · ${esc((h.title || h.kind || "").toUpperCase())}${h.site ? " · " + esc(host(h.site)) : ""}${h.step ? " · AT STEP " + pad(h.step) : ""}</div>` +
       `<div class="body"><h3 id="handoff-title">The agent stopped: ${esc(h.title || "a person must decide")}</h3>` +
-      `<p class="needs">${esc(h.needs)}</p><p class="why">Why: ${esc(h.reason)}.</p><div class="acts">` +
+      `<p class="needs">${esc(named(h.needs))}</p><p class="why">Why: ${esc(named(h.reason))}.</p><div class="acts">` +
       (res ? takeOverActs(res) : "") +
       (canSession ? `<button type="button" class="primary" id="with-session">Run again with the saved session</button><span class="sub">In the demo the session is prepared for you; on a real site a person signs in once and saves it.</span>` : "") +
       page + replayed + `</div><p class="error" id="handoff-error" role="alert"></p></div>` +
@@ -386,7 +518,7 @@
   function renderEvidence() {
     const d = S.data, r = d.run, ev = d.evidence[0];
     const found = parse(ev?.found) || {};
-    const claim = `<section><h3>The agent's claim</h3><p>${r.outcome ? `<span class="mono">${esc(r.outcome)}</span>: ` : ""}${esc(r.claim || (d.live ? "not yet" : "—"))}</p>` +
+    const claim = `<section><h3>The agent's claim</h3><p>${r.outcome ? `<span class="mono">${esc(r.outcome)}</span>: ` : ""}${esc(named(r.claim) || (d.live ? "not yet" : "—"))}</p>` +
       (found.answer != null && found.answer !== "" ? `<p class="mono">answer: ${esc(found.answer)}</p>` : "") + `</section>`;
     if (!ev) {
       $("evidence").innerHTML = claim + `<section><h3>The checker</h3><p class="verdict none">${d.live ? "WAITING" : "NOT RUN"}</p><p>${d.live ? "It tests the evidence once the agent stops." :
@@ -465,13 +597,13 @@
     } else if (f.t === "handoff" && (!f.s || f.s.action === "stop")) {
       const h = f.h || {};
       left = `<h3>The page where it stopped</h3><pre>${esc(before || "")}</pre>`;
-      right = `<h3>Person needed: ${esc(h.title || "")}</h3><p class="gateline handoff">${esc(h.reason || "")}</p><p>${esc(h.needs || "")}</p>` +
+      right = `<h3>Person needed: ${esc(h.title || "")}</h3><p class="gateline handoff">${esc(named(h.reason))}</p><p>${esc(named(h.needs))}</p>` +
         (h.screenshot ? `<img src="${shotUrl(h.screenshot)}" alt="The page where it stopped">` : "");
     } else {
       const s = f.s, ref = s.ref ? `[${s.ref}]` : null;
       const marked = esc(before || "(no page text)").split("\n").map((l) => (ref && l.startsWith(esc(ref)) ? `<mark>${l}</mark>` : l)).join("\n");
       const refused = parse(s.refused) || [];
-      const gate = s.gate ? `Gate: ${GATE[s.gate] || s.gate}${s.guard ? " — " + s.guard : ""}` : s.guard ? `Gate: ${s.guard}` : (s.action === "done" || s.action === "give_up" ? "Not gated: the agent stopped acting" : "");
+      const gate = named(s.gate ? `Gate: ${GATE[s.gate] || s.gate}${s.guard ? " — " + s.guard : ""}` : s.guard ? `Gate: ${s.guard}` : (s.action === "done" || s.action === "give_up" ? "Not gated: the agent stopped acting" : ""));
       left = `<h3>What the agent saw before step ${esc(s.n)}</h3><pre>${marked}</pre>`;
       right = `<h3>Step ${esc(s.n)}: ${esc(s.action)} ${esc(JSON.stringify(parse(s.args) || {}))}</h3>` +
         (gate ? `<p class="gateline ${esc(s.gate || (s.guard ? "block" : ""))}">${esc(gate)}</p>` : "") +
@@ -509,15 +641,28 @@
       S.shown = new Set(buildFrames(S.data).map((f) => f.key)); renderRun();
     });
     on("cancelling", () => { S.cancelling = true; renderStatus(); renderStrip(); });
+    on("spend", (d) => { Object.assign(S.data.run, { tokens_in: d.input_tokens, tokens_out: d.output_tokens, cost_usd: d.cost_usd, cap_usd: d.cap_usd }); renderHead(); });
+    es.onerror = () => {  // closed for good (not just reconnecting): the run, or the session it belonged to, may be gone
+      if (es.readyState === EventSource.CLOSED && S.es === es) { closeStream(); open(id); }
+    };
     on("error", (d) => { if (d && d.message) { S.data.run.error = d.message; } });
-    on("finished", (d) => { closeStream(); S.data = { ...d, live: false }; S.thinking = 0; S.cancelling = false; renderRun(); list(); });
+    on("finished", async (d) => {
+      closeStream(); S.data = { ...d, live: false }; S.thinking = 0; S.cancelling = false; renderRun(); list();
+      if (!parse(d.run.handoff)) return;
+      try {  // stopped for a person: whether it waits to be resumed, and how, is the server's to say
+        const full = await api(`api/runs/${encodeURIComponent(id)}`);
+        if (S.data?.run.id === id) { S.data.resumable = full.resumable; renderStatus(); renderHandoff(); }
+      } catch (_) { /* the card still says what a person must do */ }
+    });
   }
 
   async function open(id) {
     closeStream();
     let d;
     try { d = await api(`api/runs/${encodeURIComponent(id)}`); } catch (err) {
-      showStart(); $("start-error").textContent = err.message; return;
+      showStart();
+      if (err.status === 404 && P()) lost(err.message); else $("start-error").textContent = err.message;
+      return;
     }
     $("start").hidden = true; $("run").hidden = false;
     $("new").removeAttribute("aria-current");
@@ -538,6 +683,7 @@
     $("run").hidden = true; $("start").hidden = false;
     $("new").setAttribute("aria-current", "page");
     document.querySelectorAll("#runs a").forEach((a) => a.setAttribute("aria-current", "false"));
+    if (P()) pollBusy();
   }
   function route() {
     if (R) return R.sheet ? open(R.sheet.run.id) : showStart();
@@ -551,7 +697,9 @@
     const r = S.data.run;
     const agent = STAND_IN.test(r.model) ? r.model.replace(/^scripted:/, "") : r.model;
     try {
-      const { id } = await api("api/runs", { body: { rerun: r.id, session: withSession || null, agent } });
+      const body = { rerun: r.id, session: withSession || null, agent };
+      if (P() && r.cap_usd != null) body.cap_usd = r.cap_usd;
+      const { id } = await api("api/runs", { body, key: true });
       location.hash = "run/" + id;
       list();
     } catch (err) { $("status").insertAdjacentHTML("beforeend", `<span class="err">${esc(err.message)}</span>`); }
@@ -582,6 +730,13 @@
     $("g-refill").addEventListener("click", () => { S.draftTouched = false; $("g-refill").hidden = true; if (S.goalDraft) fillDraft(S.goalDraft); });
     $("agent").addEventListener("change", () => { $("model").value = ""; showAgent(); });
     $("start-form").addEventListener("submit", submit);
+    $("try-stand-in").addEventListener("click", (e) => submit(e, true));
+    $("key").addEventListener("change", () => setKey($("key").value));
+    $("check-key").addEventListener("click", checkKey);
+    $("pub-model").addEventListener("change", showEstimate);
+    $("cap").addEventListener("input", showEstimate);
+    $("end-session").addEventListener("click", endSession);
+    $("no-key").addEventListener("click", () => { $("agent").value = "rules"; showAgent(); $("agent").focus(); });
     $("strip").addEventListener("click", (e) => { const b = e.target.closest(".frame"); if (b) select(+b.dataset.i); });
     $("log").addEventListener("click", (e) => { const r = e.target.closest("tr[data-i]"); if (r) select(+r.dataset.i); });
     $("prev").addEventListener("click", () => select(S.current - 1));
@@ -601,7 +756,7 @@
       try {
         if (id === "take-over") await api(`api/runs/${encodeURIComponent(run)}/takeover`, { body: {} });
         else await api(`api/runs/${encodeURIComponent(run)}/resume`,
-          { body: { how: id === "resume-window" ? "takeover" : "session", save_session: !!$("save-session")?.checked } });
+          { body: { how: id === "resume-window" ? "takeover" : "session", save_session: !!$("save-session")?.checked }, key: true });
         await open(run); list();
       } catch (err) { $("handoff-error").textContent = err.message; e.target.disabled = false; }
     });
@@ -627,7 +782,7 @@
       return;
     }
     renderConfig();
-    $("g-site").innerHTML = Object.entries(S.config.sites).filter(([k]) => k !== "outside").map(([k, v]) => `<option value="${esc(k)}">${esc(v.label)} (${esc(host(v.url))})</option>`).join("");
+    $("g-site").innerHTML = Object.entries(S.config.sites).filter(([k]) => k !== "outside").map(([k, v]) => `<option value="${esc(k)}">${esc(v.label)}${P() ? "" : ` (${esc(host(v.url))})`}</option>`).join("");
     $("g-allow").innerHTML = `<span class="sub">Other demo sites it may load:</span>` + Object.entries(S.config.sites).filter(([k]) => k !== "outside")
       .map(([k, v]) => `<label class="check"><input type="checkbox" value="${esc(k)}"> ${esc(v.label.replace(/^the /, ""))}</label>`).join("");
     renderTasks(); renderAgents(); showKind(); wire();

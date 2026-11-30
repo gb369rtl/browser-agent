@@ -36,6 +36,8 @@ ADDED = {
         "start_refused": "text",  # sites the network guard refused while the first page loaded (JSON list)
         "handoff": "text",  # why a person is needed, and what they must do (JSON), when the run stopped for one
         "error": "text",  # a sentence, when the run broke rather than finished
+        "tokens_in": "integer", "tokens_out": "integer",  # the model's tokens over the whole run
+        "cap_usd": "real",  # the cost cap the run was held to (public mode: the visitor's)
     },
     "steps": {
         "gate": "text",  # the gate's decision on this action: allow | block | handoff | off
@@ -113,6 +115,11 @@ class Store:
             steps = [dict(r) for r in self.db.execute("select * from steps where run_id = ? order by n, rowid", (run_id,))]
             ev = [dict(r) for r in self.db.execute("select * from evidence where run_id = ?", (run_id,))]
             return {"run": dict(head), "steps": steps, "evidence": ev}
+
+    def delete(self, run_id: str) -> None:
+        """Forget a run: its row, steps and evidence (public mode, when the visitor's session ends)."""
+        for table, col in (("steps", "run_id"), ("evidence", "run_id"), ("runs", "id")):
+            self._run(f"delete from {table} where {col} = ?", (run_id,))
 
     def interrupted(self) -> int:
         """Runs left queued or running by a process that stopped: mark them, so none is shown as still going."""
