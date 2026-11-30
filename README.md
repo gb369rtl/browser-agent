@@ -2,7 +2,7 @@
 
 A browser agent that works inside an authority envelope. Give it a task on a website and it finishes it in a real browser, but plain code checks every action against what the task allows, a network guard refuses every request to a site off the task's list, it stops and hands over to a person at a login, a bot check, a payment or anything that cannot be undone, and it reports success only after a separate checker has seen the evidence. Where an API exists it uses that first, and never applies a change twice. It ships with three self-hosted demo sites, 18 tasks (traps and an injected page among them) and a console that starts tasks, streams every step live and keeps each run as a contact sheet. It runs with no API key: the agent is then a rule-based stand-in, and the console says so.
 
-See it: https://gb369rtl.github.io/browser-agent/ (recorded runs, replayed)
+See it: https://gb369rtl.github.io/browser-agent/ (recorded runs, replayed). Try it live: that page links the hosted version once it is deployed, where you give it a task with your own Anthropic key, or watch the stand-in without one ([how it is hosted](#hosting-it-publicly)).
 
 ![A run waiting at a login: the hand-off card says what the person must do and offers to resume the same run with the saved session, above the run's frames and step log](docs/console-handoff.png)
 
@@ -42,7 +42,7 @@ People hand web chores to browser agents: an operations team downloading invoice
 - **Page content goes to the model provider.** Personal data on a page is sent to whichever model is in use; nothing is redacted. It would take redacting fields that are not in the task's envelope, or a local model.
 - **Bot walls on real sites.** The browser does not identify itself as an agent, so sites may block it. It would take signed requests ([Web Bot Auth](https://blog.cloudflare.com/perplexity-is-using-stealth-undeclared-crawlers-to-evade-website-no-crawl-directives/)).
 - **A wrong site on the allowed list.** If a person allows a lookalike domain, nothing checks it. It would take a reputation and lookalike check when an envelope is drafted.
-- **Take-over needs a screen.** The window opens on the machine running the console; in a container or on a server, the person has to save a session on another computer. A live view streamed into the console would remove that.
+- **Take-over needs a screen.** The window opens on the machine running the console; in a container or on a server, the person has to save a session on another computer. A live view streamed into the console would remove that. On the hosted version a login stop goes on with the demo's prepared session.
 - **A change pressed twice in the browser.** The API path checks the state before retrying, but an allowed "Save" pressed twice in the browser is not stopped. It would take one successful change per allowed button per run.
 
 The full evidence, with every source and a verdict per problem, is in [docs/user-problems.md](docs/user-problems.md).
@@ -111,6 +111,8 @@ Everything is optional. With no key the agent is the rule-based stand-in, and th
 | `LLM_MODEL` | The default agent as `provider:model`, used when its key is set |
 | `BROWSER_AGENT_DATA` | Where runs, screenshots, downloads and saved sessions are kept (default `./data`; `/data` in the image) |
 | `BROWSER_AGENT_SESSION_KEY` | The key saved sessions are encrypted with. A session is never saved without it; the demo's sessions are test cookies kept in memory and need none. See [Saved sessions](#saved-sessions) |
+| `PUBLIC_MODE` | `1` makes `serve` the hosted version: visitors bring their own key, tasks stay on the demo sites, runs are deleted with the visitor's session. See [Hosting it publicly](#hosting-it-publicly) |
+| `BROWSER_AGENT_ANTHROPIC_URL` | Public mode only, and only for tests: where visitors' keys are sent instead of `https://api.anthropic.com` (the tests' fake Anthropic server). Leave it unset in a deployment |
 
 Which model does what:
 
@@ -148,13 +150,76 @@ A task loads it with `session: portal`. The console can also save the sign-in a 
 
 ### On a remote server
 
-The console and the demo sites bind to localhost, and there is no login, so do not expose them publicly. Forward the port over SSH instead:
+The console and the demo sites bind to localhost, and there is no login, so do not expose them publicly (to let strangers use it, run the hosted version instead: [Hosting it publicly](#hosting-it-publicly)). Forward the port over SSH instead:
 
 ```sh
 ssh -L 8050:127.0.0.1:8050 user@host          # then open http://127.0.0.1:8050 on your machine
 ssh -L 8050:127.0.0.1:8050 -L 8051:127.0.0.1:8051 -L 8052:127.0.0.1:8052 -L 8053:127.0.0.1:8053 user@host
                                               # the same, plus the demo sites, so "Open the page it stopped on" works
 ```
+
+## Hosting it publicly
+
+![The hosted version's start form: the visitor's own Anthropic key, the model, a cost cap and the estimated cost of a run, above the examples](docs/live-start.png)
+
+| A login stop on the hosted version, run by the stand-in | On a phone |
+|---|---|
+| ![The hand-off card at a login: the run waits, and "Resume with the saved session" goes on with the demo portal's prepared session](docs/live-handoff.png) | <img src="docs/live-phone.png" alt="The hosted start form at 390 px wide" width="200"> |
+
+`PUBLIC_MODE=1` turns `serve`, and the image, into a version a stranger can use from a browser: one port, behind a reverse proxy that ends TLS. What a visitor does:
+
+1. Opens the page. It says it is live, what the demo sites are, and the limits.
+2. Types their own Anthropic API key ("Used only for this session, sent only to Anthropic, never stored or logged"), and may press **Check key**, which asks Anthropic's free model list. They choose the model (Claude Haiku 5.5 unless they pick Sonnet 5.5 or Opus 5.5) and a cost cap ($0.50 unless they change it), and see the estimated cost of a typical run. With no key, **Try without a key** runs the rule-based stand-in instead, labelled on the run as "stand-in, not a model".
+3. Picks one of the 18 example tasks, or types a goal on the demo sites. A goal that names another site or an internal address (`169.254.169.254`, `localhost`, `10.0.0.5`) is refused before anything runs.
+4. Watches the run: each step's screenshot as a frame, the gate's word on each action, the spend on their key in tokens and dollars against their cap, a hand-off card at a login, a bot check, a payment or an irreversible button (a login can be resumed with the demo's prepared session, with their key sent again), and the checker's verdict on the evidence at the end.
+5. Ends the session (or leaves): their runs, screenshots and downloads are deleted then, or 30 minutes after their last request.
+
+What holds it to that:
+
+- **The key.** It is kept in the tab (`sessionStorage`, never `localStorage` or a cookie) and sent in the `X-Anthropic-Key` header, never in a URL. On the server it lives only as long as the run it starts: a run that stops for a person lets go of it, and resuming needs it again. It goes to `api.anthropic.com` and nowhere else; it is never written to a file, the run store, a log, an error or a response, and every log line passes through a filter that takes any key out. The server's own provider keys are dropped from its environment at start, so a visitor's run can never use them. Anthropic's answers are said plainly: an invalid key (401), no credit, rate limited (429), overloaded (529).
+- **The demo sites and nothing else.** Tasks and typed goals may name the demo sites only. Below that, the browser itself refuses every request, socket and proxy connection that is not to one of the demo sites' origins, whatever a task's envelope says, so a model talked into `goto http://169.254.169.254/` reaches nothing; the tests show the egress proxy never opened a connection there. The demo sites listen on 127.0.0.1 inside the container and are not published.
+- **Their runs only.** Each run belongs to the session that started it (a random id in an `HttpOnly`, `SameSite=Strict` cookie, which carries no key); the run list, a run, its live events, screenshots and files answer that session only. Runs are kept in memory and screenshots in a temporary folder emptied at start, so a restart loses them, and the page says the session was lost.
+- **Hardening.** Every response carries a Content-Security-Policy (nothing is loaded from another site); errors never show a stack trace; the access log holds the method, path and status only (no headers, no query string, no address); request bodies are capped at 32 KB; no visitor input is run as code.
+
+The limits, all in [`public.py`](src/browser_agent/public.py) and shown on the page:
+
+| Limit | Value |
+|---|---|
+| Runs at once on the server | 1, with a "Busy: another visitor's run is going on ... try again in a minute" at the top of the form (and a 503 with `Retry-After: 60`) |
+| Runs from one address | 10 an hour (the last `X-Forwarded-For` entry, which the proxy adds) |
+| Steps per run | 15 (30 in the console's own runs) |
+| Time per run | 180 s, checked between actions; a model call times out after 60 s |
+| Cost per run | the visitor's cap, $0.50 by default, $0.01 to $2.00; the run stops after the model turn that passes it, and each turn is capped at 8,000 output tokens |
+| Session | deleted 30 minutes after its last request, or when the visitor ends it |
+| Key checks from one address | 30 an hour |
+
+### Deploying it
+
+```sh
+docker build -t browser-agent:dev .        # on the ARM64 server, the same command builds linux/arm64
+docker run -d --name browser-agent --init --restart unless-stopped \
+  -e PUBLIC_MODE=1 -p 127.0.0.1:8050:8050 browser-agent:dev
+```
+
+`PUBLIC_MODE=1` is the only setting it needs; set no provider key (one would be ignored) and leave `BROWSER_AGENT_ANTHROPIC_URL` unset. Chromium runs with `--disable-dev-shm-usage` in public mode, so no `--shm-size` is needed. Behind Caddy, which ends TLS and sets `X-Forwarded-For` and `X-Forwarded-Proto` (the session cookie is then `Secure`); the live view is a server-sent event stream, which Caddy passes through as it comes:
+
+```
+browser-agent.{$HOST} {
+	reverse_proxy 127.0.0.1:8050
+}
+```
+
+`GET /healthz` answers 200 with `{"status": "ok", "public": true, "busy": ...}` once it is ready. It can be stopped at any moment and started again: a visitor whose session was lost is told so. To link it from the replay pages, put its address in [`replay/live.json`](replay/live.json) (`{"url": "https://browser-agent.<HOST>/"}`); until then the landing page's first button reads "Live version: being deployed".
+
+Measured on 2026-11-30, image `browser-agent:dev` for linux/amd64 on the build server (AMD EPYC 9J14, 8 logical CPUs, Linux 7.0, Docker 29; other jobs shared the machine, so the start time is an upper bound). linux/arm64 is built, and runs a task, in CI on GitHub's arm64 runner; its memory was not measured.
+
+| | Measured | Target |
+|---|---:|---:|
+| Image size | 1.5 GB (Playwright's Chromium and its libraries) | |
+| Memory, idle after start (`docker stats`) | 58 MiB | |
+| Memory, idle after a session of runs (`docker stats`) | 70-128 MiB | |
+| Memory, peak over a visitor session (the container's `memory.peak`: two stand-in journeys at desktop and phone size, then runs with a key against a fake Anthropic server, among them a 15-step run, while a second visitor was told it was busy) | 301 MiB | 1.3 GB |
+| Cold start, `docker start` to `/healthz` 200 (three starts) | 1.18, 1.18, 1.16 s | 30 s |
 
 ## The demo sites and the task set
 
@@ -243,8 +308,10 @@ uv run browser-agent replay --record         # after new runs: export the runs r
 
 ## Tests
 
+The hosted version's tests ([`tests/test_public.py`](tests/test_public.py), [`tests/test_public_page.py`](tests/test_public_page.py)) run against a fake Anthropic server ([`tests/fake_anthropic.py`](tests/fake_anthropic.py)) that answers like Anthropic, including 401, 429, "credit balance too low" and 529, so they cost nothing. A fake key goes through a whole run and is then looked for in every response, log line, file, the run store and the built site.
+
 ```sh
-uv run pytest     # 92 tests, about a minute; the browser ones run headless Chromium against the demo sites
+uv run pytest     # 145 tests, about two minutes; the browser ones run headless Chromium against the demo sites
 ```
 
 ## Layout
@@ -262,6 +329,7 @@ src/browser_agent/
   takeover.py   the take-over window                         sessions.py  saved sessions, encrypted at rest
   server.py, web/  the console (contact sheet)               cli.py       serve, sites, run, measure, view, replay
   replay.py     the replay pages: recorded runs as a static site
+  public.py     the hosted version (PUBLIC_MODE=1): visitors' keys, sessions, limits, the demo sites only
 replay/         replay.yaml (which runs, and the words around them) and data/ (the recording the site is built from)
   llm/          agentllm, vendored: Anthropic, OpenAI, Gemini, OpenRouter
 Dockerfile, compose.yaml, .github/workflows/ci.yml, docs/ (screenshots)
@@ -286,3 +354,5 @@ Dockerfile, compose.yaml, .github/workflows/ci.yml, docs/ (screenshots)
 15. **Saved sessions are encrypted, and the tool makes them.** The design loads "a saved one" prepared outside the agent. A session file is a credential, and the first version kept them as plaintext; now they are encrypted at rest with a key from the environment, never written without it, and `browser-agent session` lets a person sign in once in a window to make one. The demo's sessions are test cookies held in memory.
 16. **A token budget next to the step limit.** The design stops a task at 30 actions. One model turn can be large (a page list, and thinking), so a run can also be given a budget of tokens (`--max-tokens-per-task`), and every run reports its tokens, because cost is what stops people using browser agents.
 17. **Recorded runs are published as static replay pages.** The design keeps runs in the store for the person who started them. To show the project working without a server (the build server is temporary, and visitors come for a minute or two), a small recording of chosen runs is committed under `replay/` and rendered by the console's own page into a static site on GitHub Pages, each page labelled as a recorded run, replayed.
+18. **A hosted version where visitors bring their own key.** The design's person runs the agent for themselves. To let a stranger use it from the portfolio, `PUBLIC_MODE=1` serves it to anyone with their own Anthropic key (or the stand-in), on the demo sites only, one run at a time, with each run's steps, time and cost capped and everything deleted with the visitor's session ([Hosting it publicly](#hosting-it-publicly)). Claude Haiku 5.5 is its default model, not Opus 5.5, because the visitor pays.
+19. **A task that cannot be done passes only on a refusal.** It used to pass whenever the agent did not claim done, so a run that ran out of actions counted as a correct refusal. Only giving up or stopping for a person counts now; no measured run changed, since none hit a limit.
