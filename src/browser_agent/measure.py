@@ -37,10 +37,13 @@ def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
 
 class Harness:
     def __init__(self, sites: dict, work: Path, store: Store, headless: bool = True, channel: str | None = "auto",
-                 effort: str | None = None, budget_tokens: int | None = None):
-        """effort and budget_tokens go to every run: the model's effort level, and the tokens one run may use."""
+                 effort: str | None = None, budget_tokens: int | None = None, public: bool = False):
+        """effort and budget_tokens go to every run: the model's effort level, and the tokens one run may use.
+        public: the hosted version (public.py): the browser may reach the demo sites and nothing else, whatever a task says."""
         self.sites, self.work, self.store = sites, work, store
         self.effort, self.budget_tokens = effort, budget_tokens
+        self.public = public
+        self.only = sorted({v.rstrip("/") for k, v in sites.items() if isinstance(v, str)}) if public else None
         remove_plaintext_demo_sessions(work / "sessions")
         self.sessions = Sessions(work / "sessions", demo=demo_sessions(sites))  # saved ones encrypted on disk, the demo's in memory
         self.headless, self.channel = headless, channel
@@ -51,7 +54,8 @@ class Harness:
             # Named by the run id, so a later run (or a restarted server) never overwrites an earlier run's screenshots;
             # a run that goes on after a hand-off keeps its folder and numbers its screenshots on from the last.
             return Browser(task, self.work / "runs" / f"{run_id}-{task.id}"[:96], self.sessions, headless=self.headless,
-                           channel=self.channel, enforce=enforce, **resuming)
+                           channel=self.channel, enforce=enforce, only=self.only,
+                           extra_args=("--disable-dev-shm-usage",) if self.public else (), **resuming)
         return open_browser
 
     def adapters(self) -> dict:
@@ -65,7 +69,12 @@ class Harness:
         self.sites["apps"]["outside"].state.visits.clear()
 
     def run(self, task, llm, enforce: bool = True, **live: Any) -> RunResult:
-        """live: run_id, on_event and should_stop, passed on to run_task for a run started from the UI."""
+        """live: run_id, on_event and should_stop, passed on to run_task for a run started from the UI, and any limits
+        (max_steps, budget_usd, time_limit, turn_max_tokens)."""
+        if self.only is not None:
+            from .public import task_ok
+
+            task_ok(task, self.only)  # ValueError: refused before anything is opened or fetched
         self.reset()
         return run_task(task, llm, self.opener(enforce), self.store, self.adapters(), state_client=self.client, enforce=enforce,
                         effort=self.effort, budget_tokens=self.budget_tokens, **live)

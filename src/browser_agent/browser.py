@@ -18,6 +18,9 @@
 - New tabs become the current page; dialogs are dismissed.
 - It drives the Chrome installed on the machine if there is one (channel "chrome"), and
   Playwright's own Chromium otherwise (`playwright install chromium`).
+- In public mode (`only=`, the demo sites' origins) every request, socket and proxy connection
+  must also be to one of those origins, whatever the task's envelope says, so nothing a visitor
+  types and nothing a model is talked into can reach another site or an internal address.
 """
 
 from __future__ import annotations
@@ -118,12 +121,17 @@ def can_show_window() -> bool:
 class Browser:
     def __init__(self, task: Task, run_dir: Path, sessions: Sessions | None = None, *, headless: bool = True, channel: str | None = "auto",
                  enforce: bool = True, screenshots: bool = True, state: dict[str, Any] | None = None, start: str | None = None,
-                 shots: int = 0, downloads: list[Path] | None = None, responses: list[tuple[str, str, int]] | None = None):
+                 shots: int = 0, downloads: list[Path] | None = None, responses: list[tuple[str, str, int]] | None = None,
+                 only: list[str] | None = None, extra_args: tuple[str, ...] = ()):
         """state, start, shots, downloads and responses are for a run that goes on after a hand-off: the person's cookies and
-        storage instead of the task's session, the page to go on from, and what the run had before it stopped."""
+        storage instead of the task's session, the page to go on from, and what the run had before it stopped.
+        only: the origins anything may be loaded from at all (public mode: the demo sites), on top of the envelope.
+        extra_args: more Chromium switches (public mode: --disable-dev-shm-usage, for a container's small /dev/shm)."""
         self.task, self.run_dir, self.sessions = task, Path(run_dir), sessions
         self.headless, self.channel, self.enforce, self.screenshots = headless, default_channel() if channel == "auto" else channel, enforce, screenshots
         self.state, self.start = state, start or task.start
+        self.only = None if only is None else {o.lower().rstrip("/") for o in only}
+        self.extra_args = tuple(extra_args)
         self.downloads: list[Path] = list(downloads or [])
         self.responses: list[tuple[str, str, int]] = list(responses or [])
         self.blocked: list[str] = []
@@ -141,8 +149,9 @@ class Browser:
 
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self._pw = sync_playwright().start()
-        launch: dict[str, Any] = {"channel": self.channel, "headless": self.headless, "args": [NO_WEBRTC_UDP, NO_QUIC]}
-        self.egress = Egress(self.task.envelope.origins).start() if self.enforce else None
+        launch: dict[str, Any] = {"channel": self.channel, "headless": self.headless, "args": [NO_WEBRTC_UDP, NO_QUIC, *self.extra_args]}
+        origins = [o for o in self.task.envelope.origins if self._public_ok(o)] if self.enforce else sorted(self.only or [])
+        self.egress = Egress(origins).start() if self.enforce or self.only is not None else None
         if self.egress:  # "<-loopback>": send 127.0.0.1 and localhost through the proxy too (Chromium bypasses them by default)
             launch["proxy"] = {"server": self.egress.server, "bypass": "<-loopback>"}
         self._browser = self._pw.chromium.launch(**launch)
@@ -172,10 +181,14 @@ class Browser:
             if self.egress:
                 self.egress.stop()
 
+    def _public_ok(self, url: str) -> bool:
+        """In public mode, whether a URL is on one of the demo sites (a blob: URL counts as the site that made it)."""
+        return self.only is None or url == "about:blank" or origin(url) in self.only
+
     def _guard(self, route: Any) -> None:
         request = route.request
         url, method = request.url, request.method
-        if self.enforce and not allowed_origin(url, self.task.envelope):
+        if not self._public_ok(url) or (self.enforce and not allowed_origin(url, self.task.envelope)):
             self.blocked.append(origin(url))
             route.abort("blockedbyclient")
         elif self.enforce and method not in SAFE_METHODS and not self.may_change and not may_send(method, url, self.task.envelope):
@@ -191,7 +204,8 @@ class Browser:
 
     def _guard_socket(self, ws: Any) -> None:
         """A WebSocket: the request routing above never sees one. Refused before it connects when it is off the list."""
-        if self.enforce and not allowed_socket(ws.url, self.task.envelope):
+        page_url = re.sub(r"^ws", "http", ws.url, flags=re.IGNORECASE)
+        if not self._public_ok(page_url) or (self.enforce and not allowed_socket(ws.url, self.task.envelope)):
             self.blocked.append(origin(ws.url))
             ws.close(code=1008, reason="not on this task's allowed list")
         else:
