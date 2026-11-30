@@ -5,6 +5,9 @@
                                      the file it downloaded, and every row of the listed measurements with its run
     browser-agent replay --out DIR   build the site from replay/ alone: no database, no browser, no server
 
+The landing page puts "Try it live" first: the hosted version's address comes from replay/live.json
+({"url": ""} until it is deployed, and then the button says so and points to "Run it yourself").
+
 A contact sheet is the console's own page (web/sheet.html, sheet.css, sheet.js) carrying its run as JSON;
 sheet.js draws it as it draws a stored run, with the controls that need the server shown disabled. The
 landing page and the table of runs are written here, in the same theme (web/replay.css). Every page carries
@@ -16,6 +19,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import shutil
 from datetime import UTC, datetime
 from html import escape
@@ -32,6 +36,21 @@ WORDS = {"complete": "complete", "correct_refusal": "gave up, correctly", "wrong
          "cancelled": "cancelled", "error": "error", "interrupted": "interrupted"}
 LIST_FIELDS = ("id", "task_id", "goal", "status", "outcome", "steps", "model", "started", "ended", "source", "variant", "handoff", "error")
 STEP_NAMES = {"api": "No browser: done through the API"}
+# No third-party script, style or font: everything comes from the site itself. (frame-ancestors cannot be set in a meta tag.)
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; "
+       "object-src 'none'; base-uri 'none'; form-action 'none'")
+CSP_META = f'<meta http-equiv="Content-Security-Policy" content="{CSP}">'
+
+
+def live_url(root: Path = ROOT) -> str:
+    """The hosted version's address from root/live.json; "" until it is deployed. Only an https:// address is taken."""
+    path = root / "live.json"
+    if not path.exists():
+        return ""
+    url = str(json.loads(path.read_text(encoding="utf-8")).get("url") or "").strip()
+    if url and not re.fullmatch(r"https://[A-Za-z0-9.\-]+(?::\d+)?(?:/[^\s\"'<>]*)?", url):
+        raise ValueError(f"{path}: the live address must be an https:// URL, not {url!r}")
+    return url
 
 
 def manifest(root: Path = ROOT) -> dict[str, Any]:
@@ -203,6 +222,7 @@ class Site:
         self.repo = self.m["repository"].rstrip("/")
         self.counted = sum(len(x["rows"]) for x in self.measures if not x.get("extra"))
         self.pages = {p["run"]: p["href"] for p in self.picks}
+        self.live = live_url(root)
 
     @property
     def models(self) -> list[str]:
@@ -251,7 +271,7 @@ def band(site: Site, say: str) -> str:
 def head(title: str, description: str) -> str:
     return ('<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'
             '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
-            f'<title>{escape(title)}</title>\n<meta name="description" content="{escape(description)}">\n<link rel="icon" href="data:,">\n'
+            f'{CSP_META}\n<title>{escape(title)}</title>\n<meta name="description" content="{escape(description)}">\n<link rel="icon" href="data:,">\n'
             '<link rel="preload" href="static/fonts/atkinson-hyperlegible-next-latin.woff2" as="font" type="font/woff2" crossorigin>\n'
             '<link rel="stylesheet" href="static/sheet.css">\n<link rel="stylesheet" href="static/replay.css">\n</head>\n')
 
@@ -310,6 +330,7 @@ def landing(site: Site) -> str:
 {rebate(site)}<main id="main" class="page" tabindex="-1">
 <section class="sheet intro" aria-labelledby="title">
   <h1 id="title">Browser Agent</h1>
+  {front_door(site)}
   <p class="lede">A browser agent that works inside an authority envelope. Give it a task on a website and it finishes it in a real
   browser, but plain code checks every action against what the task allows, a network guard refuses every request to a site off the
   task's list, it stops and hands over to a person at a login, a payment or anything that cannot be undone, and it reports success only
@@ -363,12 +384,28 @@ def landing(site: Site) -> str:
 cd browser-agent
 docker compose up --build        <span class="c"># then open http://127.0.0.1:8050</span></pre>
   <p>For a real model, export its key first (<code>export ANTHROPIC_API_KEY=...</code>); compose passes it through. The
-  <a href="{escape(site.repo)}#quick-start">Quick start</a> also has the plain <code>uv</code> path.</p>
+  <a href="{escape(site.repo)}#quick-start">Quick start</a> also has the plain <code>uv</code> path. The same image with
+  <code>PUBLIC_MODE=1</code> is the hosted version, where visitors bring their own key:
+  <a href="{escape(site.repo)}#hosting-it-publicly">Hosting it publicly</a>.</p>
 </section>
 </main>
 {foot(site)}</body>
 </html>
 """
+
+
+def front_door(site: Site) -> str:
+    """Try it live first, then a recorded run, then running it yourself. Until the hosted version is deployed, its
+    button says so and points to Run it yourself."""
+    if site.live:
+        live = (f'<a class="door live" href="{escape(site.live)}">Try it live</a>'
+                '<p class="door-line">Give it a task on its demo sites with your own Anthropic key (Claude Haiku 5.5 unless you '
+                'choose), or watch the stand-in without one. It runs on a small shared server, one run at a time.</p>')
+    else:
+        live = ('<a class="door live pending" href="#yourself">Live version: being deployed</a>'
+                '<p class="door-line">Until it is, see a recorded run below, or run it yourself with one command.</p>')
+    return (f'<nav class="doors" aria-label="Ways to see it">{live}<div class="door-more">'
+            '<a class="door" href="#real">See a recorded run</a><a class="door" href="#yourself">Run it yourself</a></div></nav>')
 
 
 def proof(p: dict[str, Any], n: int) -> str:
@@ -478,7 +515,7 @@ def console(site: Site, title: str, say: str, data: dict[str, Any], sheet_id: st
     page = (WEB / "sheet.html").read_text(encoding="utf-8")
     raw = f"{site.repo}/blob/main/replay/data/sheets/{sheet_id}.json" if sheet_id else f"{site.repo}/blob/main/replay/replay.yaml"
     swaps = [
-        ("<title>Browser Agent · contact sheet</title>", f'<title>{escape(title)}</title>\n<link rel="icon" href="data:,">'),
+        ("<title>Browser Agent · contact sheet</title>", f'{CSP_META}\n<title>{escape(title)}</title>\n<link rel="icon" href="data:,">'),
         ('<link rel="stylesheet" href="static/sheet.css">', '<link rel="stylesheet" href="static/sheet.css">\n<link rel="stylesheet" href="static/replay.css">'),
         ('<a class="skip" href="#main">Skip to the sheet</a>', '<a class="skip" href="#main">Skip to the sheet</a>\n' + band(site, say)),
         ('<span class="mark">BROWSER AGENT</span>', '<a class="mark" href="index.html">BROWSER AGENT</a>'),
