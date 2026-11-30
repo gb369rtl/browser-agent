@@ -33,6 +33,15 @@ main.page { max-width: 1180px; margin: 0 auto; padding: 4px 20px 48px; max-heigh
 .intro h2 { margin: 18px 0 4px; font-size: 16px; line-height: 24px; }
 .intro .facts { margin: 12px 0 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 4px 22px; font-size: 14px; }
 
+/* the front door: try it live first, then a recorded run, then run it yourself */
+.doors { margin: 4px 0 16px; display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; }
+.door.live { display: inline-block; background: var(--ink); color: #fff; font: 600 16px/24px var(--sans); padding: 9px 22px; text-decoration: none; }
+.door.live:hover { background: var(--loupe); }
+.door.live.pending { background: var(--sheet); color: var(--ink); border: 1px dashed var(--ink-2); padding: 8px 18px; }
+.door.live.pending:hover { background: #F4F6F8; }
+.door-line { flex: 1 1 320px; margin: 0; color: var(--ink-2); font-size: 14px; line-height: 20px; max-width: 64ch; }
+.door-more { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 4px 22px; font-weight: 600; font-size: 15px; }
+
 /* the replays as proofs: each a frame on black film with its edge code, the caption under it */
 .prints { list-style: none; margin: 14px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; }
 .prints > li { min-width: 0; }

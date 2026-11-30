@@ -167,6 +167,45 @@ def test_the_table_lists_every_real_model_run_as_scored(site):
     assert text.count("† The three wrong completions") == 1
 
 
+def front_door(page_text: str) -> tuple[str, str]:
+    """The landing page's first link inside main, and its text."""
+    main = page_text.split('<main id="main"', 1)[1]
+    m = re.search(r'<a class="door live[^"]*" href="([^"]+)">([^<]+)</a>', main)
+    assert m and main.index(m.group(0)) < main.index('class="prints"'), "Try it live is not first"
+    return m.group(1), m.group(2)
+
+
+def test_the_front_door_says_the_live_version_is_being_deployed_until_it_is(site):
+    assert json.loads((RECORDED / "live.json").read_text()) == {"url": ""}  # committed empty until the deploy
+    href, text = front_door((site / "index.html").read_text(encoding="utf-8"))
+    assert (href, text) == ("#yourself", "Live version: being deployed")
+    index = (site / "index.html").read_text(encoding="utf-8")
+    assert index.index('href="#real">See a recorded run') < index.index('href="#yourself">Run it yourself')
+
+
+def test_the_front_door_links_the_live_version_once_it_is_deployed(tmp_path):
+    import shutil
+
+    root = tmp_path / "replay"
+    shutil.copytree(RECORDED, root)
+    (root / "live.json").write_text(json.dumps({"url": "https://browser-agent.example.test/"}))
+    replay.build(root, tmp_path / "site")
+    index = (tmp_path / "site" / "index.html").read_text(encoding="utf-8")
+    assert front_door(index) == ("https://browser-agent.example.test/", "Try it live") and "being deployed" not in index
+    for bad in ("http://browser-agent.example.test/", "javascript:alert(1)", "https://x.test/\"><script>"):
+        (root / "live.json").write_text(json.dumps({"url": bad}))
+        with pytest.raises(ValueError, match="https://"):
+            replay.build(root, tmp_path / "site")
+
+
+def test_every_page_carries_a_content_security_policy_and_no_third_party_script(site):
+    for p in site.glob("*.html"):
+        text = p.read_text(encoding="utf-8")
+        assert f'<meta http-equiv="Content-Security-Policy" content="{replay.CSP}">' in text, p.name
+        assert not re.findall(r'<script[^>]+src="(?:https?:)?//', text), p.name
+        assert "<style" not in text and " style=" not in text, p.name  # nothing the policy would block
+
+
 def test_the_start_form_is_shown_disabled(site):
     data = Page((site / "start.html").read_text(encoding="utf-8")).replay()
     assert data["sheet"] is None and data["config"]["can_start"] is False and len(data["tasks"]) == 18
