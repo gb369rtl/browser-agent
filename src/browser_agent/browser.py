@@ -30,6 +30,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qsl, urlsplit
 
 from .egress import Egress
 from .gate import SAFE_METHODS, allowed_origin, allowed_socket, may_send, origin
@@ -50,6 +51,37 @@ NO_WEBRTC_SCRIPT = """(() => {
     try { Object.defineProperty(window, name, {value: undefined, configurable: false, writable: false}); } catch (e) {}
   }
 })();"""
+# What a press would send, read from the page before it happens: the form the element submits (a submit button's own form,
+# or the form Enter in a field or a change in a select would submit, with its first submit button), its method and
+# address, and every field as the browser would encode it (FormData with the submitter). Secrets are masked here, in the
+# page, so a password or card number never leaves it: password and card fields, one-time codes, and hidden fields whose
+# names say token, csrf, nonce or secret.
+PREVIEW = """(ref) => {
+  const el = document.querySelector(`[data-ba-ref="${ref}"]`);
+  if (!el) return null;
+  const isSubmit = (b) => (b.tagName === "BUTTON" && (b.type || "submit") === "submit") || (b.tagName === "INPUT" && ["submit", "image"].includes(b.type));
+  let form = el.form || el.closest("form"), submitter = null;
+  if (form && isSubmit(el)) submitter = el;
+  else if (form) submitter = [...form.elements].find(isSubmit) || null;
+  if (!form) return {form: false};
+  const method = ((submitter && submitter.hasAttribute("formmethod") ? submitter.formMethod : form.method) || "get").toUpperCase();
+  const action = submitter && submitter.hasAttribute("formaction") ? submitter.formAction : form.action;
+  const secretName = /pass|secret|token|csrf|xsrf|nonce|otp|one.?time|pin\b|cvc|cvv|card/i;
+  const fields = [];
+  let data;
+  try { data = new FormData(form, submitter || undefined); } catch (e) { data = new FormData(form); }
+  for (const [name, value] of data.entries()) {
+    const control = form.elements.namedItem(name);
+    const c = control && control.length !== undefined && !control.tagName ? control[0] : control;
+    const ac = ((c && c.getAttribute && c.getAttribute("autocomplete")) || "").toLowerCase();
+    const type = ((c && c.type) || "").toLowerCase();
+    const secret = type === "password" || ac.startsWith("cc-") || ac.includes("password") || ac === "one-time-code" ||
+      (type === "hidden" && secretName.test(name)) || secretName.test(name) && type !== "text" && type !== "search";
+    const text = typeof value === "string" ? value : `(a file: ${value.name})`;
+    fields.push([name, secret ? `(hidden: ${text.length} characters)` : text, secret]);
+  }
+  return {form: true, method, action, fields, submitter: submitter ? (submitter.innerText || submitter.value || "").trim().slice(0, 120) : ""};
+}"""
 MAX_LINES = 300
 MAX_TABLE_ROWS = 25
 
@@ -139,6 +171,8 @@ class Browser:
         self.responses: list[tuple[str, str, int]] = list(responses or [])
         self.blocked: list[str] = []
         self.may_change = False  # set by the agent before each action, from the gate's decision
+        self.approved: dict[str, Any] | None = None  # a person approved exactly this request (preview()); one request, then cleared
+        self.sent: list[dict[str, Any]] = []  # the changes that went out under an approval, as the browser sent them
         self.changes: list[tuple[str, str]] = []  # (method, url) of changes stopped since the last take_changes()
         self.pending_downloads: list[Any] = []
         self.last_screenshot: str | None = None
@@ -197,8 +231,55 @@ class Browser:
         elif self.enforce and method not in SAFE_METHODS and not self.may_change and not may_send(method, url, self.task.envelope):
             self.changes.append((method, url))
             route.abort("blockedbyclient")
+        elif self.enforce and method not in SAFE_METHODS and self.may_change and self.approved is not None \
+                and not may_send(method, url, self.task.envelope):
+            if self._as_approved(method, url, request):
+                self.approved = None  # one approved request; anything after it needs a press and an approval of its own
+                route.continue_()
+            else:
+                self.changes.append((method, url))
+                route.abort("blockedbyclient")
         else:
             route.continue_()
+
+    def _as_approved(self, method: str, url: str, request: Any) -> bool:
+        """Whether a change request is the one the person approved: the same site, method and path, and, for a form the
+        browser encoded, the same fields with the same values (masked ones by name only)."""
+        a = self.approved or {}
+        p = urlsplit(url)
+        same = origin(url) == a.get("site") and (a.get("method") in (None, method)) and (a.get("path") in (None, p.path or "/"))
+        sent: dict[str, Any] = {"method": method, "url": url}
+        if same and a.get("fields") is not None and "application/x-www-form-urlencoded" in (request.headers.get("content-type") or ""):
+            got = parse_qsl(request.post_data or "", keep_blank_values=True)
+            want = [(n, v, masked) for n, v, masked in a["fields"]]
+            same = [n for n, _ in got] == [n for n, _, _ in want] and all(m or g == v for (_, g), (_, v, m) in zip(got, want))
+            sent["fields"] = [[n, "(hidden)" if m else g] for (n, g), (_, _, m) in zip(got, want)] if same else None
+        if same:
+            self.sent.append(sent)
+        return same
+
+    def preview(self, ref: str | None, view: PageView) -> dict[str, Any]:
+        """The exact request a press on `ref` would send, read before it happens: site, method, path and fields, secrets
+        masked. When no form sends it (a script does), the fields cannot be known in advance, and the preview says so."""
+        site = origin(self.page.url)
+        info = None
+        if ref and ref in view.refs:
+            try:
+                scope = self.page
+                for frame_id in view.refs[ref].get("frame") or []:
+                    scope = scope.frame_locator(f'[data-ba-frame="{frame_id}"]')
+                info = (scope.locator(f'[data-ba-ref="{ref}"]').evaluate(f"(el) => ({PREVIEW})(el.dataset.baRef)")
+                        if view.refs[ref].get("frame") else self.page.evaluate(PREVIEW, ref))
+            except Exception:
+                info = None
+        if not info or not info.get("form"):
+            name = view.refs.get(ref or "", {}).get("name", "")
+            return {"site": site, "method": None, "path": None, "url": None, "fields": None, "button": name,
+                    "note": "the page's own script makes this request, so its fields are not known before it is sent; one request "
+                            "to this site may go, and what went is recorded"}
+        target = urlsplit(info["action"])
+        return {"site": origin(info["action"]), "method": info["method"], "path": target.path or "/", "url": info["action"],
+                "fields": info["fields"], "button": info.get("submitter", "")}
 
     def take_changes(self) -> list[tuple[str, str]]:
         """Requests that would have changed something, stopped since the last call because no allowed press sent them."""

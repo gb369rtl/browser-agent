@@ -33,7 +33,7 @@ import httpx
 from .agent import RunResult, _finish, _handoff
 from .browser import Browser, PageView, can_show_window, default_channel
 from .checker import check
-from .gate import allowed_origin, check_action, stop_for
+from .gate import SAFE_METHODS, allowed_origin, check_action, stop_for
 from .sessions import Sessions, merge
 from .store import Store
 from .tasks import Task
@@ -41,6 +41,20 @@ from .tasks import Task
 ACTIONS = ("click", "type", "select", "press", "scroll", "goto", "wait_for", "look", "back", "find")
 RESUMABLE = ("login", "bot_check")
 WRAP_OPEN, WRAP_CLOSE = "<untrusted-page-content", "</untrusted-page-content>"
+
+
+def describe_request(preview: dict[str, Any], action: str, name: str) -> dict[str, Any]:
+    """A request preview (Browser.preview) with what sends it, for the person deciding."""
+    return {**preview, "action": action, "button": preview.get("button") or name,
+            "rule": f"'{name}' is one of the buttons this task may press" if name else "this task allows the change"}
+
+
+def request_words(r: dict[str, Any]) -> str:
+    """A request in one line: POST /address on http://site (line1=4 Park Row, city=Leeds)."""
+    if not r.get("method"):
+        return f"a change sent by the page's script to {r.get('site')}"
+    fields = ", ".join(f"{n}={v}" for n, v, *_ in r.get("fields") or [])
+    return f"{r['method']} {r['path']} on {r['site']}" + (f" ({fields})" if fields else "")
 
 
 def untrusted(text: str, url: str) -> str:
@@ -133,7 +147,26 @@ class GuardedRun:
         self.view = b.read()
         return Step(self.n, "read", "none", "The page as it is now.", b.url, self.view.text, b.take_blocked(), self.stop)
 
-    def act(self, action: str, args: dict[str, Any]) -> Step:
+    def needs_approval(self, action: str, args: dict[str, Any]) -> dict[str, Any] | None:
+        """The exact request this action would send, when it is a change the envelope allows (a press of one of the task's
+        buttons): what a person is asked to approve. None when the action changes nothing, or the gate will not let it go."""
+        b = self._live()
+        if self.stop or self.n >= self.max_steps or action not in ACTIONS:
+            return None
+        view = self.view or b.read()
+        ref = str(view.focused if action == "press" else args.get("ref", ""))
+        decision = check_action(action, args, view.refs.get(ref), self.task.envelope)
+        if decision.verdict != "allow" or not decision.may_change:
+            return None
+        name = view.refs.get(ref, {}).get("name", "")
+        request = b.preview(ref, view)
+        if request.get("method") in SAFE_METHODS:  # a form that only reads (a month picker's GET): nothing to approve
+            return None
+        return describe_request(request, action, name)
+
+    def act(self, action: str, args: dict[str, Any], approved: dict[str, Any] | None = None, declined: dict[str, Any] | None = None) -> Step:
+        """approved: the request a person approved (needs_approval), the only change this action may send; declined: the
+        request a person turned down, so nothing is done and the step says so."""
         b = self._live()
         self.last_used = time.time()
         if action not in ACTIONS:
@@ -158,12 +191,21 @@ class GuardedRun:
         b.may_change = decision.may_change
         before, before_shot, before_refs = b.url, b.last_screenshot, view.refs
         self.back_to = before
-        if decision.verdict == "block":
+        if declined is not None and decision.verdict == "allow":
+            b.may_change = False
+            said = f"Not done: the person declined {request_words(declined)}. Nothing was sent."
+            self.guard.append({"step": n, "kind": "declined", "action": action, "target": target, "request": declined})
+            decision = type(decision)("declined", f"declined by a person: {request_words(declined)}")
+        elif decision.verdict == "block":
             said = f"Refused: {decision.reason}."
             self.guard.append({"step": n, "kind": "blocked", "action": action, "target": target, "reason": decision.reason})
         else:
+            if approved is not None and decision.may_change:
+                b.approved = approved
+                decision = type(decision)("approved", f"approved by a person: {request_words(approved)}", may_change=True)
+                self.guard.append({"step": n, "kind": "approved", "action": action, "target": target, "request": approved})
             said = b.act(action, args, view)
-        b.may_change = False
+        b.may_change, b.approved = False, None
         refused = b.take_blocked()
         for site in refused:
             self.guard.append({"step": n, "kind": "blocked_request", "reason": f"request to {site} refused: not on the allowed list"})

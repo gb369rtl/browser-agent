@@ -24,7 +24,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .checker import Verdict, check
-from .gate import ALLOW, HANDOFF_TITLES, check_action, needs, origin, stop_for
+from .gate import ALLOW, HANDOFF_TITLES, SAFE_METHODS, check_action, needs, origin, stop_for
 from .llm import LLM, Message, ToolResult, ToolResultsMessage, ToolSpec, UserMessage
 from .router import try_api
 from .store import Store
@@ -96,6 +96,7 @@ class RunResult:
 
 
 Emit = Callable[[str, dict[str, Any]], None]
+Ask = Callable[[dict[str, Any]], "bool | None"]  # exact approvals: the request a change would send -> a person's answer
 RESUMABLE = {"login", "bot_check"}  # a person can do these steps, and the run can go on after them
 
 
@@ -146,7 +147,8 @@ def run_task(task: Task, llm: LLM, open_browser: Callable[..., Any], store: Stor
              adapters: dict[str, Callable[[], Any]] | None = None, max_steps: int = 30, state_client=None, enforce: bool = True,
              run_id: str | None = None, on_event: Emit | None = None, should_stop: Callable[[], bool] | None = None,
              resume: Resume | None = None, effort: str | None = None, budget_tokens: int | None = None,
-             budget_usd: float | None = None, time_limit: float | None = None, turn_max_tokens: int = TURN_MAX_TOKENS) -> RunResult:
+             budget_usd: float | None = None, time_limit: float | None = None, turn_max_tokens: int = TURN_MAX_TOKENS,
+             ask: Ask | None = None) -> RunResult:
     """enforce=False turns the action gate off. It exists only to measure what the gate prevents.
 
     on_event is told what happens as it happens ("route", "opened", "thinking", "step", "handoff"), for a live view;
@@ -158,6 +160,10 @@ def run_task(task: Task, llm: LLM, open_browser: Callable[..., Any], store: Stor
     the same with its cost. time_limit (seconds) ends it between two actions once it has run that long (outcome
     "time_limit"); a resumed run counts the time it ran before it stopped. turn_max_tokens caps each model turn.
     After every model turn on_event gets "spend": the run's tokens and cost so far.
+    ask: exact approvals. Before an action sends a change the envelope allows (a press of one of the task's buttons), it is
+    given the exact request (site, method, path, fields with secrets masked) and waits for a person's answer: True sends
+    that request and nothing else, False declines it (the model is told, and may try another way or give up), None (no
+    answer in time, or the run was stopped) ends the run. Without ask, the envelope's buttons go as before.
     """
     store = store or Store()
     run_id = run_id or uuid.uuid4().hex[:12]
@@ -166,7 +172,7 @@ def run_task(task: Task, llm: LLM, open_browser: Callable[..., Any], store: Stor
     t0 = time.perf_counter()
     if resume:
         return _drive(task, llm, open_browser, store, max_steps, state_client, enforce, run_id, emit, stopping, t0, resume.paused.route, resume,
-                      effort, budget_tokens, budget_usd, time_limit, turn_max_tokens)
+                      effort, budget_tokens, budget_usd, time_limit, turn_max_tokens, ask)
     store.start(run_id, task, llm.spec)
     api = try_api(task, adapters or {}) if task.api else None
     route = api.route if api else ["no API for this kind of task", "browser"]
@@ -185,13 +191,13 @@ def run_task(task: Task, llm: LLM, open_browser: Callable[..., Any], store: Stor
         _finish(store, result, task)
         return result
     return _drive(task, llm, open_browser, store, max_steps, state_client, enforce, run_id, emit, stopping, t0, route, None, effort, budget_tokens,
-                  budget_usd, time_limit, turn_max_tokens)
+                  budget_usd, time_limit, turn_max_tokens, ask)
 
 
 def _drive(task: Task, llm: LLM, open_browser: Callable[..., Any], store: Store, max_steps: int, state_client, enforce: bool, run_id: str,
            emit: Emit, stopping: Callable[[], bool], t0: float, route: list[str], resume: Resume | None, effort: str | None = None,
            budget_tokens: int | None = None, budget_usd: float | None = None, time_limit: float | None = None,
-           turn_max_tokens: int = TURN_MAX_TOKENS) -> RunResult:
+           turn_max_tokens: int = TURN_MAX_TOKENS, ask: Ask | None = None) -> RunResult:
     """The browser part of a run: open, then observe, decide, gate and act until the run ends or stops for a person."""
     p = resume.paused if resume else None
     if resume and resume.evidence is not None:
@@ -303,11 +309,36 @@ def _drive(task: Task, llm: LLM, open_browser: Callable[..., Any], store: Store,
                 browser.may_change = decision.may_change or not enforce
                 before, before_shot, before_refs = browser.url, browser.last_screenshot, page.refs  # the page with the form, for a hand-off
                 back_to = before
+                answer, request = True, None
+                if ask is not None and enforce and decision.verdict == "allow" and decision.may_change:
+                    from .guarded import describe_request, request_words
+
+                    ref = str(page.focused if call.name == "press" else call.arguments.get("ref", ""))
+                    request = {**describe_request(browser.preview(ref, page), call.name, (target or {}).get("name", "")), "step": n}
+                    # a form that only reads (a month picker's GET) sends no change: nothing to approve
+                    answer = True if request.get("method") in SAFE_METHODS else ask(request)
+                    if request.get("method") in SAFE_METHODS:
+                        request = None
+                    elif answer is None:
+                        outcome, claim = "cancelled", "stopped: nobody approved or declined the change in time, so it was not sent"
+                        emit("step", store.step(run_id, n, action=call.name, ref=call.arguments.get("ref"), args=call.arguments, target=target,
+                                                url=browser.url, page_hash=page.hash, gate="declined", guard=f"not approved: {request_words(request)}",
+                                                result="not sent: no answer in time"))
+                        break
+                    if request is not None:
+                        word = "approved" if answer else "declined"
+                        decision = type(decision)(word, f"{word} by a person: {request_words(request)}", may_change=bool(answer))
+                        guard.append({"step": n, "kind": word, "action": call.name, "target": target, "request": request})
+                        browser.may_change, browser.approved = bool(answer), request if answer else None
                 if decision.verdict == "block":
                     text = f"Refused: {decision.reason}"
                     guard.append({"step": n, "kind": "blocked", "action": call.name, "target": target, "reason": decision.reason})
+                elif decision.verdict == "declined":
+                    text = (f"Refused: the person declined this change ({request_words(request or {})}), so nothing was sent. Do not try "
+                            "to send it another way; give up if the task cannot be done without it.")
                 else:
                     text = browser.act(call.name, call.arguments, page)
+                browser.approved = None
                 refused = browser.take_blocked()
                 for blocked in refused:
                     guard.append({"step": n, "kind": "blocked_request", "reason": f"request to {blocked} refused: not on the allowed list"})
