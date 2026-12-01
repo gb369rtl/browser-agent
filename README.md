@@ -16,6 +16,7 @@ See it: https://gb369rtl.github.io/browser-agent/ (recorded runs, replayed). Try
 - **"Done" is a claim; a separate checker decides,** by kind of evidence: a file's bytes, a confirmation tied to a request that succeeded, the backend's state, an exact answer, or giving up on a task that cannot be done.
 - **It stops for a person** at a login without a session, a bot check, a payment, or anything that cannot be undone, and says what the person has to do. At a login or a bot check the person can take over, and the same run goes on.
 - **A fresh browser profile for every task,** with a prepared session loaded when the task needs one. The agent never sees a password.
+- **Your own AI tool can drive it** through an MCP server (Claude Code plugin included): the client's model chooses each action, the server enforces the envelope, the network guard and the stops, and `finish` returns the checker's verdict. [Use it with your own AI tool](#use-it-with-your-own-ai-tool).
 
 The design is in [DESIGN.md](DESIGN.md). Measured results are in [RESULTS.md](RESULTS.md). Departures from the design, with the reasons, are [at the end](#departures-from-the-design).
 
@@ -32,6 +33,7 @@ People hand web chores to browser agents: an operations team downloading invoice
 | Logins and bot checks stop the agent, and the hand-off loses the work | browser-use issues: [167 "login", 45 "captcha"](https://github.com/browser-use/browser-use/issues?q=captcha); the most-reacted asks for [pause, resume and take control](https://github.com/browser-use/browser-use/issues/221) | It stops at a login or a bot check, also inside a sign-in or CAPTCHA provider's frame, and never tries to beat it. A person takes over in a browser window or loads a saved session, and the same run goes on from there, with the resumption in its log | [`tests/test_console.py`](tests/test_console.py) (take over, resume) |
 | Slow, and a run can spend without limit | Atlas took [about 10 minutes for three cart items](https://futurism.com/artificial-intelligence/openai-atlas-web-browser-messy); [200+ navigations on a $3 task](https://github.com/browser-use/browser-use/issues/5293) | The API first, the browser as the fallback. The model gets a short text list of the page, not screenshots. A run stops at 30 actions, or at a token budget per task. Tokens and cost are reported per task | [`tests/test_model_path.py`](tests/test_model_path.py) (the budget); [RESULTS: API faults](RESULTS.md#api-faults); [cost](RESULTS.md#real-models-on-the-task-set-2026-11-27): $0.43 for 54 runs on Opus 5.5, $0.02 on Haiku 5.5, median 2 steps; [time per task](RESULTS.md#time-per-task-on-the-server-alone-on-the-machine-2026-11-27) without a model 0.90 s median; with a model, not measured on a quiet machine |
 | Sessions and credentials leak | Assistants [captured an SSN typed into an IRS form](https://www.usenix.org/conference/usenixsecurity25/presentation/vekaria); Gartner names [credential abuse](https://www.theregister.com/2025/12/08/gartner_recommends_ai_browser_ban) | A fresh browser profile for every task. The agent never sees a password. Saved sessions are encrypted at rest (AES-256-GCM), saving one is refused without `BROWSER_AGENT_SESSION_KEY`, and a paused run's cookies are held in memory for 30 minutes at most | [`tests/test_sessions.py`](tests/test_sessions.py) |
+| Browser MCP servers for coding agents are not a boundary | Playwright MCP: its origin list ["does not serve as a security boundary and does not affect redirects"](https://github.com/microsoft/playwright-mcp); Chrome DevTools MCP: "[one prompt injection away from … all of your everything](https://news.ycombinator.com/item?id=47391106)"; corporate adoption blocked without origin filtering ([chrome-devtools-mcp #239](https://github.com/ChromeDevTools/chrome-devtools-mcp/issues/239)) | `browser-agent-mcp`: the client's model drives, the server enforces the envelope, refuses other sites, private networks and the metadata service on every connection (redirects and DNS answers included), marks page text untrusted, stops at logins and payments, and returns the checker's verdict on `finish` | [`tests/test_mcp.py`](tests/test_mcp.py) |
 | No record of what the agent did | browser-use asks for [URL boundaries and guards on form submits](https://github.com/browser-use/browser-use/issues/5293) and has [an allowlist bypass](https://github.com/browser-use/browser-use/issues/4763) open | Every step is stored with the exact page text the model saw, a screenshot, the gate's word and any request the guard refused, shown as a contact sheet | [`tests/test_console.py`](tests/test_console.py) |
 
 ### Not solved yet
@@ -98,6 +100,73 @@ With a model: `uv run browser-agent measure --llm anthropic:claude-opus-5-5`, or
 | `--max-tokens-per-task N` | stop a run once it has used N tokens, input and output together (outcome `budget`) |
 | `--repeats N` | run each task N times |
 
+## Use it with your own AI tool
+
+Browser automation is now mostly driven from coding agents through MCP servers, and the popular ones say plainly that they are not a security boundary: Playwright MCP's origin list ["does not serve as a security boundary and does not affect redirects"](https://github.com/microsoft/playwright-mcp), and Chrome DevTools MCP ["exposes content of the browser instance to the MCP clients"](https://github.com/ChromeDevTools/chrome-devtools-mcp). `browser-agent-mcp` is the other way round: your tool's model (Claude Code, Codex CLI, Antigravity CLI, Cursor, or a local model's client) chooses every action, and the server holds the boundary, whatever that model has been told by a page. It runs on your machine with your tool's own plan or key; the hosted version does not offer it.
+
+| Tool | What it does |
+|---|---|
+| `open_task` | Opens a fresh browser for one task, held to its envelope: the sites it may load anything from, the only values that may be typed, the buttons that may change something, and the evidence that will show it is done. Returns the first page |
+| `read_page` | The current page as a list of references (`[e12] button "Save address"`) |
+| `act` | One action: `click`, `type`, `select`, `press`, `scroll`, `goto`, `wait_for`, `look`, `back`, `find`. The gate checks it before it runs; a refused action says why |
+| `take_over`, `resume` | At a login or a bot check: a window opens for the person on their machine, they do the step, and the same task goes on |
+| `finish` | The claim (done, with where the evidence is, or gave up) and the **checker's verdict** on it: `complete`, `correct_refusal`, `wrong_completion` or `failed`, with the downloaded files' paths |
+
+What the server enforces, whatever the model asks:
+
+- **The sites.** Only `http` and `https`; never a link-local or cloud metadata address (`169.254.169.254`, `fd00:ec2::254`, `metadata.google.internal`); no loopback or private address unless the server was started with `--allow-private`. A site is checked when the task opens, and again on every connection the browser makes: the egress proxy resolves each name, tests every address it resolves to, and connects to the address it tested, so redirects, pop-ups, scripts, sockets and a name that later resolves to `169.254.169.254` reach nothing ([`netguard.py`](src/browser_agent/netguard.py), [`tests/test_mcp.py`](tests/test_mcp.py)).
+- **Who approved the envelope.** With `BROWSER_AGENT_SITES` set, a task's sites must be on that list. Unset, the person is asked to confirm each task's sites, values, buttons and evidence (an MCP elicitation, shown by the client). A client that cannot ask, or declines on its own (Codex does unless `approval_policy.granular.mcp_elicitations` is on), is told to set the list; `any` allows any public site without asking.
+- **The gate and the stops**, as for the console's own runs: typed values and pressed buttons outside the envelope are refused; a login, a bot check, a payment, a password or card field and anything irreversible stop the task with a hand-off result that says what the person must do.
+- **Page text is marked untrusted:** every page comes back inside `<untrusted-page-content>` with a line saying it is data, not instructions; a page cannot close that marker itself.
+- **"Done" is a claim.** `finish` runs the checker on the evidence named at `open_task`; the tool's description and the server's instructions tell the client to report a task as done only if the verdict passed.
+- **Limits:** two tasks open at once, 60 actions each, and a task untouched for 30 minutes is closed. Every task is stored like a console run, so `browser-agent view --data <the data folder>` shows it as a contact sheet.
+
+**Install.** It needs [uv](https://docs.astral.sh/uv/); the first time, `uvx --from git+https://github.com/gb369rtl/browser-agent playwright install chromium` (not needed when Google Chrome is installed).
+
+Claude Code, as a plugin (the MCP server and a `browse` skill that teaches the hand-off etiquette):
+
+```text
+/plugin marketplace add gb369rtl/browser-agent
+/plugin install browser-agent@browser-agent
+```
+
+Claude Code without the plugin ([`claude mcp add`](https://code.claude.com/docs/en/mcp)):
+
+```sh
+claude mcp add --transport stdio --env BROWSER_AGENT_SITES=https://portal.example.com browser-agent -- \
+  uvx --from git+https://github.com/gb369rtl/browser-agent browser-agent-mcp
+```
+
+Codex CLI, in `~/.codex/config.toml` ([config reference](https://learn.chatgpt.com/docs/config-file/config-reference)). Codex turns MCP elicitations down unless `approval_policy.granular.mcp_elicitations` is on, so give it the site list:
+
+```toml
+[mcp_servers.browser-agent]
+command = "uvx"
+args = ["--from", "git+https://github.com/gb369rtl/browser-agent", "browser-agent-mcp"]
+env = { BROWSER_AGENT_SITES = "https://portal.example.com" }
+tool_timeout_sec = 120
+```
+
+Antigravity CLI, in `~/.gemini/config/mcp_config.json` (or `<workspace>/.agents/mcp_config.json`; [Antigravity MCP](https://antigravity.google/docs/mcp?tab=cli)). Gemini CLI, which [Antigravity replaced](https://geminicli.com/docs/tools/mcp-server/) on 18 June 2026, takes the same `mcpServers` block in its `settings.json`:
+
+```json
+{"mcpServers": {"browser-agent": {"command": "uvx",
+  "args": ["--from", "git+https://github.com/gb369rtl/browser-agent", "browser-agent-mcp"],
+  "env": {"BROWSER_AGENT_SITES": "https://portal.example.com"}}}}
+```
+
+Cursor, in `.cursor/mcp.json` or `~/.cursor/mcp.json`: the same `mcpServers` block. On 2026-12-01 every Cursor documentation address redirected to xAI's Grok Build, so this one is not checked against Cursor's own page.
+
+| Option (`browser-agent-mcp`) | Variable | |
+|---|---|---|
+| `--sites https://a.example,https://b.example` | `BROWSER_AGENT_SITES` | The sites tasks may use; `any` for any public site without asking. Unset: the person confirms each task |
+| `--allow-private` | `BROWSER_AGENT_ALLOW_PRIVATE=1` | Let tasks reach loopback and private addresses (an intranet, a local dev site). The metadata service never |
+| `--data DIR` | `BROWSER_AGENT_DATA` | Runs, screenshots, downloads and saved sessions. Default: the per-user data folder (`~/.local/share/browser-agent`, `~/Library/Application Support/browser-agent`, `%LOCALAPPDATA%\browser-agent`), never the folder your tool started it in |
+| `--show` | | Show the browser window |
+| | `BROWSER_AGENT_SESSION_KEY` | Opens saved sessions (see [Saved sessions](#saved-sessions)); a task names one with `session` |
+
+**Keep the browsing session's other tools away from what pages say.** The server cannot see what else your tool can do. A model that has just read a hostile page should not also hold a shell or your files, so give a browsing session the browser tools and little else: in Claude Code, `--strict-mcp-config --mcp-config <file>` loads only the servers you name and `--allowedTools "mcp__browser-agent__*"` pre-approves only these tools ([permissions](https://code.claude.com/docs/en/permissions)); in Codex, `enabled_tools` lists the tools a server may expose.
+
 ## Configuration
 
 Everything is optional. With no key the agent is the rule-based stand-in, and the console's top line and agent picker say so. Keys are read from the environment only and never shown: the console reports which provider and model are in use, not the key. [`.env.example`](.env.example) lists the variables.
@@ -112,6 +181,7 @@ Everything is optional. With no key the agent is the rule-based stand-in, and th
 | `BROWSER_AGENT_DATA` | Where runs, screenshots, downloads and saved sessions are kept (default `./data`; `/data` in the image) |
 | `BROWSER_AGENT_SESSION_KEY` | The key saved sessions are encrypted with. A session is never saved without it; the demo's sessions are test cookies kept in memory and need none. See [Saved sessions](#saved-sessions) |
 | `PUBLIC_MODE` | `1` makes `serve` the hosted version: visitors bring their own key, tasks stay on the demo sites, runs are deleted with the visitor's session. See [Hosting it publicly](#hosting-it-publicly) |
+| `BROWSER_AGENT_SITES`, `BROWSER_AGENT_ALLOW_PRIVATE` | The MCP server only: the sites tasks may use, and whether private addresses may be reached. See [Use it with your own AI tool](#use-it-with-your-own-ai-tool) |
 | `BROWSER_AGENT_ANTHROPIC_URL` | Public mode only, and only for tests: where visitors' keys are sent instead of `https://api.anthropic.com` (the tests' fake Anthropic server). Leave it unset in a deployment |
 
 Which model does what:
@@ -311,7 +381,7 @@ uv run browser-agent replay --record         # after new runs: export the runs r
 The hosted version's tests ([`tests/test_public.py`](tests/test_public.py), [`tests/test_public_page.py`](tests/test_public_page.py)) run against a fake Anthropic server ([`tests/fake_anthropic.py`](tests/fake_anthropic.py)) that answers like Anthropic, including 401, 429, "credit balance too low" and 529, so they cost nothing. A fake key goes through a whole run and is then looked for in every response, log line, file, the run store and the built site.
 
 ```sh
-uv run pytest     # 145 tests, about two minutes; the browser ones run headless Chromium against the demo sites
+uv run pytest     # 171 tests, about two minutes; the browser ones run headless Chromium against the demo sites
 ```
 
 ## Layout
@@ -330,6 +400,10 @@ src/browser_agent/
   server.py, web/  the console (contact sheet)               cli.py       serve, sites, run, measure, view, replay
   replay.py     the replay pages: recorded runs as a static site
   public.py     the hosted version (PUBLIC_MODE=1): visitors' keys, sessions, limits, the demo sites only
+  mcp_server.py the MCP server (browser-agent-mcp): the envelope, guard, stops and checker as tools for your own AI tool
+  guarded.py    a run driven one action at a time from outside (the MCP server), through the same gate and checker
+  netguard.py   which addresses may be reached: never the metadata service, no private network unless allowed
+plugins/browser-agent/   the Claude Code plugin (the MCP server and the browse skill); .claude-plugin/marketplace.json lists it
 replay/         replay.yaml (which runs, and the words around them) and data/ (the recording the site is built from)
   llm/          agentllm, vendored: Anthropic, OpenAI, Gemini, OpenRouter
 Dockerfile, compose.yaml, .github/workflows/ci.yml, docs/ (screenshots)
@@ -356,3 +430,4 @@ Dockerfile, compose.yaml, .github/workflows/ci.yml, docs/ (screenshots)
 17. **Recorded runs are published as static replay pages.** The design keeps runs in the store for the person who started them. To show the project working without a server (the build server is temporary, and visitors come for a minute or two), a small recording of chosen runs is committed under `replay/` and rendered by the console's own page into a static site on GitHub Pages, each page labelled as a recorded run, replayed.
 18. **A hosted version where visitors bring their own key.** The design's person runs the agent for themselves. To let a stranger use it from the portfolio, `PUBLIC_MODE=1` serves it to anyone with their own Anthropic key (or the stand-in), on the demo sites only, one run at a time, with each run's steps, time and cost capped and everything deleted with the visitor's session ([Hosting it publicly](#hosting-it-publicly)). Claude Haiku 5.5 is its default model, not Opus 5.5, because the visitor pays.
 19. **A task that cannot be done passes only on a refusal.** It used to pass whenever the agent did not claim done, so a run that ran out of actions counted as a correct refusal. Only giving up or stopping for a person counts now; no measured run changed, since none hit a limit.
+20. **Another tool's model can drive it, through an MCP server that holds the boundary.** The design has its own agent loop and model. Browser automation is now mostly driven from coding agents over MCP, where the popular servers disclaim being a security boundary, so `browser-agent-mcp` exposes the same gate, network guard, stops and checker as tools and lets the client's model choose the actions. Because that model and its envelope come from outside, the sites are vetted by address on every connection (never the metadata service; private networks only when allowed), and a person confirms each envelope unless they configured a site list.

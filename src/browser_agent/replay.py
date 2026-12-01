@@ -388,6 +388,8 @@ docker compose up --build        <span class="c"># then open http://127.0.0.1:80
   <code>PUBLIC_MODE=1</code> is the hosted version, where visitors bring their own key:
   <a href="{escape(site.repo)}#hosting-it-publicly">Hosting it publicly</a>.</p>
 </section>
+
+{own_tool(site)}
 </main>
 {foot(site)}</body>
 </html>
@@ -405,7 +407,42 @@ def front_door(site: Site) -> str:
         live = ('<a class="door live pending" href="#yourself">Live version: being deployed</a>'
                 '<p class="door-line">Until it is, see a recorded run below, or run it yourself with one command.</p>')
     return (f'<nav class="doors" aria-label="Ways to see it">{live}<div class="door-more">'
-            '<a class="door" href="#real">See a recorded run</a><a class="door" href="#yourself">Run it yourself</a></div></nav>')
+            '<a class="door" href="#real">See a recorded run</a><a class="door" href="#yourself">Run it yourself</a>'
+            '<a class="door" href="#own-tool">Use it with your own AI tool</a></div></nav>')
+
+
+MCP_COMMAND = ("uvx", "--from", "git+https://github.com/gb369rtl/browser-agent", "browser-agent-mcp")
+
+
+def own_tool(site: Site) -> str:
+    """Use it with the AI tool you already have: the MCP server (the client's model drives, the server holds the envelope),
+    the Claude Code plugin, and the config for Codex, Cursor and Antigravity. All of it runs on the visitor's machine."""
+    cmd = " ".join(MCP_COMMAND)
+    args = ", ".join(f'"{a}"' for a in MCP_COMMAND[1:])
+    return f"""<section class="sheet" aria-labelledby="own-tool">
+  <h2 id="own-tool">Use it with your own AI tool</h2>
+  <p>The same envelope, network guard, hand-offs and checker, as an MCP server for the tool you already use: Claude Code, Codex
+  CLI, Antigravity CLI, Cursor. Your tool's model chooses each action; the server refuses what the task does not allow, never lets
+  the browser reach another site, a private network or the cloud metadata service, marks page text as untrusted, stops for you at a
+  login or a payment, and <code>finish</code> returns the checker's verdict on the claimed result. It runs on your machine, with your
+  tool's own plan or key: the hosted version does not offer it. Needs <a href="https://docs.astral.sh/uv/">uv</a>.</p>
+  <h3>Claude Code: the plugin</h3>
+  <pre class="cmd">/plugin marketplace add gb369rtl/browser-agent
+/plugin install browser-agent@browser-agent</pre>
+  <h3>Claude Code, without the plugin</h3>
+  <pre class="cmd">claude mcp add --transport stdio browser-agent -- {escape(cmd)}</pre>
+  <h3>Codex CLI: <code>~/.codex/config.toml</code></h3>
+  <pre class="cmd">[mcp_servers.browser-agent]
+command = "uvx"
+args = [{escape(args)}]
+env = {{ BROWSER_AGENT_SITES = "https://portal.example.com" }}</pre>
+  <h3>Cursor (<code>.cursor/mcp.json</code>) and Antigravity (<code>~/.gemini/config/mcp_config.json</code>)</h3>
+  <pre class="cmd">{{"mcpServers": {{"browser-agent": {{"command": "uvx", "args": [{escape(args)}]}}}}}}</pre>
+  <p class="sub">With no site list the server asks you to confirm each task's sites, values and buttons (an MCP elicitation). A
+  client that cannot ask needs <code>BROWSER_AGENT_SITES</code>: the sites tasks may use, or <code>any</code> for any public site.
+  Every option, and how to keep your tool's other tools away from what web pages say:
+  <a href="{escape(site.repo)}#use-it-with-your-own-ai-tool">the README</a>.</p>
+</section>"""
 
 
 def proof(p: dict[str, Any], n: int) -> str:
