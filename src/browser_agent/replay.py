@@ -438,6 +438,11 @@ args = [{escape(args)}]
 env = {{ BROWSER_AGENT_SITES = "https://portal.example.com" }}</pre>
   <h3>Cursor (<code>.cursor/mcp.json</code>) and Antigravity (<code>~/.gemini/config/mcp_config.json</code>)</h3>
   <pre class="cmd">{{"mcpServers": {{"browser-agent": {{"command": "uvx", "args": [{escape(args)}]}}}}}}</pre>
+  <h3>Or a model on your own machine</h3>
+  <pre class="cmd">export LOCAL_LLM_BASE_URL=http://localhost:11434/v1    <span class="c"># Ollama, LM Studio, llama.cpp, vLLM</span>
+uv run browser-agent run invoice-november --llm local:qwen3:8b</pre>
+  <p class="sub">Local model, no API cost: the page goes to your server only. <code>BROWSER_AGENT_REDACT=1</code> also hides emails,
+  phone, card and ID numbers on a page from whichever model is in use.</p>
   <p class="sub">With no site list the server asks you to confirm each task's sites, values and buttons (an MCP elicitation). A
   client that cannot ask needs <code>BROWSER_AGENT_SITES</code>: the sites tasks may use, or <code>any</code> for any public site.
   Every option, and how to keep your tool's other tools away from what web pages say:

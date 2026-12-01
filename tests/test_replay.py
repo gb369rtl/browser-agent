@@ -192,7 +192,7 @@ def test_the_landing_page_says_how_to_use_it_with_your_own_ai_tool(site):
     server = plugin["mcpServers"]["browser-agent"]
     assert " ".join([server["command"], *server["args"]]) in section
     for line in ("/plugin marketplace add gb369rtl/browser-agent", "/plugin install browser-agent@browser-agent",
-                 "[mcp_servers.browser-agent]", "BROWSER_AGENT_SITES", "mcpServers"):
+                 "[mcp_servers.browser-agent]", "BROWSER_AGENT_SITES", "mcpServers", "--llm local:", "Local model, no API cost"):
         assert line in section, line
     assert "hosted version does not offer it" in section
 

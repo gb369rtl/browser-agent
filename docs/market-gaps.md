@@ -115,7 +115,29 @@ and declined (the address saved or not); the MCP elicitation, decline, a client 
 the console or their MCP client. A JSON request made by a page's script is approved by site only, since its body is not
 known in advance.
 
+### 5. Your own model, and personal data kept from the model
+
+**The gap.** Local-model support is a steady ask: browser-use [#2605](https://github.com/browser-use/browser-use/issues/2605)
+(Ollama, 19 reactions), Stagehand [#1164](https://github.com/browserbase/stagehand/issues/1164), Skyvern
+[#4350](https://github.com/Skyvern-AI/skyvern/issues/4350). Where it exists it comes with no added guardrails, though small
+models "make up element IDs" ([Pickle](https://news.ycombinator.com/item?id=49260102)). Page data reaches the provider:
+assistants [captured an SSN typed into a form](https://www.usenix.org/conference/usenixsecurity25/presentation/vekaria).
+
+**What browser-agent does now.** The vendored agentllm (`244e241`) adds `local:<model>` for any OpenAI-compatible server
+(Ollama by default): offered in the console, checked before a run ("No local model server at …"), reported as "local model,
+no API cost", held to the same envelope and checker. Redaction (`BROWSER_AGENT_REDACT=1`, `--redact`) replaces emails,
+phone, card and ID numbers and IBANs the task does not name before any model sees a page, the MCP client's included; the
+stops and the checker read the real page. Both are self-hosted only; public mode drops the local settings.
+
+**Proof.** [`tests/test_local.py`](../tests/test_local.py): a fake OpenAI-compatible server drives a demo task to a passing
+verdict at no API cost, with the user's OpenAI key never sent to it; a missing server or model is said plainly; placeholders
+in the page list, `look` and the record while the checker still passes on the real page; the MCP client sees placeholders;
+public mode drops the local endpoint.
+
+**Still open.** Vision: screenshots are not sent to any model, so a vision-capable local model's vision goes unused (agentllm
+sends text only). Redaction does not recognise names, street addresses or free text. No local model was run for real: none is
+installed on the build machine, by the rules of this round.
+
 ## Not closed yet
 
-- Your own model endpoint, and redaction of page values outside the envelope.
 - Schedules that notify a person at a stop.
