@@ -242,7 +242,7 @@ def stop_for(snapshot: str, url: str, envelope: Envelope, refs: dict | None = No
 
 HANDOFF_TITLES = {"login": "a login", "bot_check": "a bot check", "payment": "a payment", "irreversible": "an action that cannot be undone",
                   "secret": "a password or card field", "outside": "a site off the allowed list", "api_unknown": "an API change in an unknown state",
-                  "unapproved_change": "a change the task does not allow"}
+                  "unapproved_change": "a change the task does not allow", "drift": "a page that changed since the recipe was recorded"}
 
 
 def needs(kind: str, site: str = "", name: str = "") -> str:
@@ -263,4 +263,6 @@ def needs(kind: str, site: str = "", name: str = "") -> str:
         "unapproved_change": f"Decide whether {name or 'that change'} should happen on {where}, and make it yourself if so. The agent's action "
                              "would have sent it without one of the buttons this task allows, so the request was stopped before it left the "
                              "browser. If the task needs it, add the button to the task's allowed presses.",
+        "drift": f"Look at {where}: it has changed since this recipe was recorded, so the replay stopped rather than guess what to "
+                 "press. Run the task once more with a model or by hand, and save that run as the recipe again.",
     }.get(kind, "A person needs to look at this before the task can go on.")

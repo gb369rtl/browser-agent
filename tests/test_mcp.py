@@ -94,10 +94,11 @@ def text(result) -> str:
 def test_the_tools_are_listed_with_honest_annotations(make):
     server = make(sites=None)
     tools = {t.name: t for t in session(server)(lambda c: c.list_tools()).tools}
-    assert set(tools) == {"open_task", "read_page", "act", "take_over", "resume", "finish"}
+    assert set(tools) == {"open_task", "read_page", "act", "take_over", "resume", "finish", "save_recipe", "list_recipes", "run_recipe"}
     assert tools["read_page"].annotations.read_only_hint is True
     assert tools["act"].annotations.read_only_hint is False and tools["act"].annotations.destructive_hint is True
-    assert all(t.annotations.open_world_hint for t in tools.values())
+    assert all(t.annotations.open_world_hint for n, t in tools.items() if n not in ("save_recipe", "list_recipes"))
+    assert tools["list_recipes"].annotations.read_only_hint and not tools["save_recipe"].annotations.open_world_hint
     props = tools["open_task"].input_schema["properties"]
     assert {"goal", "start_url", "sites", "evidence", "may_type", "may_press"} <= set(props)
     assert "confirmed" not in props and "ctx" not in props  # the person's confirmation is not the model's to give
@@ -131,6 +132,28 @@ def test_a_download_end_to_end_with_the_checkers_verdict(make, sites):
     assert run["run"]["source"] == "mcp" and run["run"]["status"] == "complete"
     assert [s["action"] for s in run["steps"]] == ["click", "done"]  # a contact sheet like any console run
     assert task_id not in server.state.tasks  # finished tasks are closed
+
+
+def test_a_task_that_passed_is_saved_as_a_recipe_and_replayed_with_no_model(make, sites):
+    server = make(sites=[sites["portal"]])
+
+    async def calls(c):
+        o = (await c.call_tool("open_task", invoice_task(sites))).structured_content
+        await c.call_tool("act", {"task_id": o["task_id"], "action": "click", "ref": ref(o["page"], "link", "Download PDF", after="INV-2302")})
+        await c.call_tool("finish", {"task_id": o["task_id"], "outcome": "done", "claim": "INV-2302.pdf"})
+        saved = await c.call_tool("save_recipe", {"task_id": o["task_id"], "name": "november-invoice"})
+        listed = await c.call_tool("list_recipes", {})
+        replayed = await c.call_tool("run_recipe", {"name": "november-invoice"})
+        missing = await c.call_tool("run_recipe", {"name": "nothing-here"})
+        return saved, listed, replayed, missing
+
+    saved, listed, replayed, missing = session(server)(calls)
+    assert not saved.is_error and "november-invoice" in text(saved)
+    assert listed.structured_content["recipes"][0]["name"] == "november-invoice"
+    v = replayed.structured_content
+    assert v["status"] == "complete" and v["passed"] and v["downloads"] and v["record"], v
+    assert server.state.store.run(v["task_id"])["run"]["model"] == "recipe (no model)"
+    assert missing.is_error and "no recipe" in text(missing)
 
 
 def test_a_claim_without_the_evidence_is_a_wrong_completion(make, sites):
@@ -377,4 +400,4 @@ def test_the_server_answers_over_stdio(tmp_path):
             return tools, r
 
     tools, r = asyncio.run(main())
-    assert len(tools.tools) == 6 and r.is_error and "private network" in text(r)
+    assert len(tools.tools) == 9 and r.is_error and "private network" in text(r)
