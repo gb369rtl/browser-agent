@@ -37,7 +37,8 @@ from .store import Store
 from .takeover import TakeOver
 from .tasks import Task
 
-PROVIDERS = {"anthropic": "Anthropic", "openai": "OpenAI", "gemini": "Google Gemini", "openrouter": "OpenRouter"}
+PROVIDERS = {"anthropic": "Anthropic", "openai": "OpenAI", "gemini": "Google Gemini", "openrouter": "OpenRouter",
+             "local": "Local model (Ollama, LM Studio, llama.cpp, vLLM)"}
 DEFAULT_MODELS = {"anthropic": "claude-opus-5-5"}  # the others need a model id typed, or LLM_MODEL
 STAND_INS = {
     "rules": ("Rule-based stand-in", "Plain rules that read the same page list a model is shown. "
@@ -54,8 +55,16 @@ def agents() -> list[dict[str, Any]]:
     out = [{"id": k, "label": label, "kind": "stand-in" if k == "rules" else "test", "available": True, "note": note}
            for k, (label, note, _) in STAND_INS.items()]
     for p, label in PROVIDERS.items():
-        out.append({"id": p, "label": label, "kind": "model", "available": has_credentials(p), "key": KEY_VARS[p][0],
-                    "model": _env_model(p) or DEFAULT_MODELS.get(p, "")})
+        entry = {"id": p, "label": label, "kind": "model", "available": has_credentials(p), "key": KEY_VARS[p][0],
+                 "model": _env_model(p) or DEFAULT_MODELS.get(p, "")}
+        if p == "local":  # no key: offered once the person points it at their server; the server is checked when a run starts
+            from .llm.openai_llm import endpoint
+
+            entry["available"] = bool(os.environ.get("LOCAL_LLM_BASE_URL") or os.environ.get("LLM_MODEL", "").startswith("local:"))
+            entry["key"] = "LOCAL_LLM_BASE_URL"
+            entry["note"] = (f"Your own OpenAI-compatible server at {endpoint('local')[0]} (LOCAL_LLM_BASE_URL); give the model id, "
+                             "such as qwen3:8b. Local model, no API cost; the page goes to that server only.")
+        out.append(entry)
     return out
 
 
@@ -100,6 +109,12 @@ def make_agent(agent: str) -> LLM:
     if not has_credentials(provider):
         raise ValueError(f"There is no {PROVIDERS[provider]} key in the environment. Set {KEY_VARS[provider][0]} before starting "
                          "the server, then reload this page.")
+    if provider == "local":  # say plainly, before anything runs, when the server is not there or lacks the model
+        from .llm import check_endpoint
+
+        found = check_endpoint(provider="local", model=model)
+        if not found.ok:
+            raise ValueError(found.message)
     try:
         return make_llm(f"{provider}:{model}")
     except Exception as exc:  # an SDK that will not start: say so, without a stack trace

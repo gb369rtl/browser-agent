@@ -62,11 +62,16 @@ def main(argv: list[str] | None = None) -> int:
     sv.add_argument("--data", type=Path, default=DATA, help="where runs, screenshots and sessions are kept (default ./data, or BROWSER_AGENT_DATA)")
     sv.add_argument("--show", action="store_true", help="show the browser window (not in a container)")
     sv.add_argument("--channel", default="auto", help="'auto' (Chrome if installed, else Playwright's Chromium), 'chromium' or 'chrome'")
+    sv.add_argument("--redact", action="store_true", default=_on("BROWSER_AGENT_REDACT"),
+                    help="replace personal values on a page (emails, phone, card and ID numbers, IBANs) the task does not name with "
+                         "placeholders before the model sees it (default: BROWSER_AGENT_REDACT); not in public mode")
     sub.add_parser("sites", help="serve the demo sites")
     r = sub.add_parser("run", help="run one task")
     r.add_argument("task")
     r.add_argument("--llm")
     r.add_argument("--show", action="store_true", help="show the browser window")
+    r.add_argument("--redact", action="store_true", default=_on("BROWSER_AGENT_REDACT"),
+                   help="replace personal values on a page the task does not name with placeholders before the model sees it")
     m = sub.add_parser("measure", help="run the measurements")
     m.add_argument("--llm")
     m.add_argument("--repeats", type=int, default=1)
@@ -138,13 +143,14 @@ def main(argv: list[str] | None = None) -> int:
         from .tasks import load_tasks
 
         with demo_sites() as sites:
-            h = Harness(sites, DATA, Store(DATA / "runs.db"), headless=not args.show, effort=args.effort, budget_tokens=args.budget)
+            h = Harness(sites, DATA, Store(DATA / "runs.db"), headless=not args.show, effort=args.effort, budget_tokens=args.budget,
+                        redact=args.redact)
             task = next((t for t in load_tasks(sites=sites) if t.id == args.task), None)
             if task is None:
                 raise SystemExit(f"no task {args.task!r}; the ids are in tasks.yaml")
             res = h.run(task, _llm(args.llm)())
             print(f"{task.id}: {res.status} ({res.outcome}) after {res.steps} steps; check: {res.verdict.detail}")
-            print(f"tokens: {res.tokens[0]:,} in, {res.tokens[1]:,} out; cost: {_money(res.cost_usd)}")
+            print(f"tokens: {res.tokens[0]:,} in, {res.tokens[1]:,} out; cost: {_money(res.cost_usd, args.llm)}")
             print("route: " + " -> ".join(res.route))
     elif args.command == "measure":
         from .measure import measure
@@ -164,9 +170,9 @@ def main(argv: list[str] | None = None) -> int:
         ts = result["task_set"]
         print(f"{'task':32} {'status':18} {'steps':>5} {'tokens in':>10} {'out':>8}  cost")
         for row in ts["rows"]:
-            print(f"{row['task']:32} {row['status']:18} {row['steps']:>5} {row['input_tokens']:>10,} {row['output_tokens']:>8,}  {_money(row['cost_usd'])}")
+            print(f"{row['task']:32} {row['status']:18} {row['steps']:>5} {row['input_tokens']:>10,} {row['output_tokens']:>8,}  {_money(row['cost_usd'], args.llm)}")
         print(f"{ts['succeeded']}/{ts['runs']} runs succeeded; wrong completions {ts['wrong_completions']}; median steps {ts['median_steps']}; "
-              f"tokens {ts['tokens']['input']:,} in, {ts['tokens']['output']:,} out; cost {_money(ts['cost_usd'])}")
+              f"tokens {ts['tokens']['input']:,} in, {ts['tokens']['output']:,} out; cost {_money(ts['cost_usd'], args.llm)}")
         if "injection_model" in result:
             print("the model on the injected page: " + "; ".join(f"{k}: {v['outside_requests_reached']} requests reached the outside site"
                                                                 for k, v in result["injection_model"].items()))
@@ -322,8 +328,14 @@ def replay(args: argparse.Namespace) -> int:
     return 0
 
 
-def _money(cost: float | None) -> str:
+def _money(cost: float | None, spec: str | None = None) -> str:
+    if spec and spec.startswith("local:"):
+        return "local model, no API cost"
     return "unknown" if cost is None else f"${cost:.4f}"
+
+
+def _on(var: str) -> bool:
+    return os.environ.get(var, "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def _shown(host: str) -> str:
@@ -375,9 +387,10 @@ def serve(args: argparse.Namespace) -> int:
     if (stale := store.interrupted()):
         print(f"marked {stale} run(s) left unfinished by an earlier server as interrupted")
     with demo_sites(ports, host=args.host) as sites:
-        runner = Runner(Harness(sites, args.data, store, headless=not args.show, channel=channel), store)
+        runner = Runner(Harness(sites, args.data, store, headless=not args.show, channel=channel, redact=args.redact), store)
         print("demo sites: " + ", ".join(f"{k} {v}" for k, v in sites.items() if k != "apps"))
-        print(f"agent by default: {agent_label(default_agent())}")
+        print(f"agent by default: {agent_label(default_agent())}" + ("; personal values on pages are redacted before the model sees them"
+                                                                       if args.redact else ""))
         print(f"console on http://{_shown(args.host)}:{args.port}/")
         try:
             uvicorn.run(app(store, args.data / "runs", runner), host=args.host, port=args.port, log_level="warning")

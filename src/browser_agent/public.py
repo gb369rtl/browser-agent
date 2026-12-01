@@ -77,7 +77,8 @@ def anthropic_url() -> str:
 # key somewhere else. Public mode removes them from its environment when it starts.
 SERVER_CREDENTIALS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_PROFILE", "ANTHROPIC_CUSTOM_HEADERS",
                       "ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_IDENTITY_TOKEN", "ANTHROPIC_IDENTITY_TOKEN_FILE", "OPENAI_API_KEY",
-                      "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENROUTER_API_KEY", "LLM_MODEL")
+                      "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENROUTER_API_KEY", "LLM_MODEL", "LOCAL_LLM_BASE_URL", "LOCAL_LLM_API_KEY",
+                      "COMPAT_LLM_BASE_URL", "COMPAT_LLM_API_KEY")
 
 
 def drop_server_credentials() -> list[str]:
