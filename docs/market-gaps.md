@@ -138,6 +138,27 @@ public mode drops the local endpoint.
 sends text only). Redaction does not recognise names, street addresses or free text. No local model was run for real: none is
 installed on the build machine, by the rules of this round.
 
+### 6. Runs on a schedule that tell a person when they need one
+
+**The gap.** ChatGPT agent's daily, weekly and monthly tasks are
+[gone with the product](https://help.openai.com/en/articles/11752874-chatgpt-agent); schedules survive in Comet's paid
+tiers ([secondary](https://www.usecarly.com/blog/claude-in-chrome-vs-comet/)), [BrowserOS](https://docs.browseros.com/features/scheduled-tasks)
+and Skyvern's cron ([PR #2561](https://github.com/Skyvern-AI/skyvern/pull/2561)). None found pairs a schedule with a
+notification at a stop and an evidence check. An HN user runs browser automation "[as a daily cron job](https://news.ycombinator.com/item?id=47007950)"
+in a container with VNC so "I can solve captchas myself as the agent runs".
+
+**What browser-agent does now.** `browser-agent schedule add` runs a task or a recipe from the console every period,
+through the same queue, envelope, guard and checker. A run that stops for a person or does not pass sends a notification
+(ntfy, a Slack webhook or any POST URL) with what the person must do and a link to the run; at a login it waits 30 minutes
+for them to take over or load the saved session. Self-hosted only.
+
+**Proof.** [`tests/test_schedules.py`](../tests/test_schedules.py): a scheduled run stopping at a login notifies once, with the
+link, and waits resumable; a scheduled recipe that passes sends nothing; a schedule whose task is gone says so; the command
+line; the hosted version refuses to start the scheduler.
+
+**Still open.** Schedules run only while `serve` runs (no system service is installed). A notification is sent per run, not as
+a digest, and an approval asked by a scheduled run is answered in the console, not from the notification.
+
 ## Not closed yet
 
-- Schedules that notify a person at a stop.
+All six features of the 2026-12-01 brief are in, with what each leaves open listed above.

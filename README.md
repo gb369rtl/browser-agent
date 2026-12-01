@@ -97,6 +97,7 @@ uv run browser-agent replay --out _site               # the replay pages, a stat
 uv run browser-agent verify data/runs/<run>/record.zip # check a run's signed record (see The run record)
 uv run browser-agent recipe save <run id> --name N      # a run the checker passed, as a signed recipe (see Recipes)
 uv run browser-agent recipe run N --demo               # replay it with no model, against the demo sites; checked again
+uv run browser-agent schedule add N --every 30d --recipe R --notify https://ntfy.sh/<topic>   # runs from the console (see Schedules)
 ```
 
 With a model: `uv run browser-agent measure --llm anthropic:claude-opus-5-5`, or any `provider:model` of Anthropic, OpenAI, Gemini or OpenRouter. Its key comes from the environment. `measure` prints each task's status, steps, input and output tokens and cost, writes them to `results/`, and with a model also runs the injected page with that model, gate on and off. Options for model runs:
@@ -189,6 +190,7 @@ Everything is optional. With no key the agent is the rule-based stand-in, and th
 | `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) | Offers Google Gemini, the same way |
 | `OPENROUTER_API_KEY` | Offers OpenRouter (`openrouter:<vendor>/<model id>`) |
 | `LOCAL_LLM_BASE_URL`, `LOCAL_LLM_API_KEY` | Your own model server, OpenAI-compatible (`local:<model id>`): Ollama at `http://localhost:11434/v1` unless this says otherwise; the key only if your server wants one. Local model, no API cost. Not in public mode. See [Your own model](#your-own-model-and-redaction) |
+| `BROWSER_AGENT_URL` | The console's address as a person reaches it, for the links in schedule notifications (default `http://127.0.0.1:<port>`) |
 | `BROWSER_AGENT_REDACT` | `1`: emails, phone numbers, card and ID numbers and IBANs on a page that the task does not name are replaced with placeholders before any model sees the page (`serve --redact`, `run --redact`, `browser-agent-mcp --redact`). Not in public mode |
 | `LLM_MODEL` | The default agent as `provider:model`, used when its key is set |
 | `BROWSER_AGENT_DATA` | Where runs, screenshots, downloads and saved sessions are kept (default `./data`; `/data` in the image) |
@@ -401,6 +403,21 @@ Doing the same chore again with a model costs the same again ("[every click cost
 
 `recipe run --demo` starts the demo sites on their usual ports first (recipes saved from the console's runs name them); `--allow-private` lets a replay reach a loopback or private address, as the MCP server's option does. Recipes are run yourself: the hosted version does not offer them.
 
+## Schedules: it runs by itself and tells you when it needs you
+
+The design's person is "someone in operations" who "every month … logs in to six supplier portals". ChatGPT agent's repeating tasks [went with the product](https://help.openai.com/en/articles/11752874-chatgpt-agent), and a person running browser automation "[as a daily cron job](https://news.ycombinator.com/item?id=47007950)" keeps a VNC window open to solve the CAPTCHAs themselves. A schedule here runs a task or a [recipe](#recipes-replayed-with-no-model-checked-every-time) from the console, and tells a person only when a run needs one ([`schedules.py`](src/browser_agent/schedules.py)):
+
+```sh
+uv run browser-agent schedule add october --every 30d --recipe october-invoice --notify https://ntfy.sh/<your topic>
+uv run browser-agent schedule add portal --every 1d --task invoice-latest-october --agent anthropic:claude-haiku-5-5 --notify <webhook>
+uv run browser-agent schedule list
+uv run browser-agent serve        # the schedules run from here: checked every 30 seconds, queued like any run
+```
+
+- A due schedule's run goes through the console's queue: the same envelope, guard, stops and checker, and a signed record. A recipe costs nothing; a task uses the agent named (`--agent`, its key from the environment).
+- **When a run stops for a person or does not pass**, the notification (an ntfy topic, a Slack webhook, or any URL that takes a POST) says what happened and what the person must do, with a link to the run (`BROWSER_AGENT_URL`). At a login or a bot check the run is waiting there for 30 minutes: open the link, take over or load the saved session, and the same run goes on. A run that passes sends nothing.
+- A schedule whose task or recipe has gone says so once a period. Schedules live in `<data>/schedules.json` and run while `serve` runs; there is no daemon of their own. The hosted version never starts them.
+
 ## The run record
 
 A step log kept in an application's own database is self-attested: the process that acted wrote the only record, and anyone with the file can change it afterwards ([the objection raised on browser-use's audit-hook PR](https://github.com/browser-use/browser-use/pull/6414)). OpenAI's browser extension keeps [no complete record of its actions](https://learn.chatgpt.com/docs/chrome-extension) at all. So when any run ends (from the console, `run`, `measure`, the MCP server or a recipe), it is sealed into `record.zip` in the run's folder ([`record.py`](src/browser_agent/record.py)):
@@ -453,7 +470,7 @@ uv run browser-agent replay --record         # after new runs: export the runs r
 The hosted version's tests ([`tests/test_public.py`](tests/test_public.py), [`tests/test_public_page.py`](tests/test_public_page.py)) run against a fake Anthropic server ([`tests/fake_anthropic.py`](tests/fake_anthropic.py)) that answers like Anthropic, including 401, 429, "credit balance too low" and 529, so they cost nothing. A fake key goes through a whole run and is then looked for in every response, log line, file, the run store and the built site.
 
 ```sh
-uv run pytest     # 216 tests, about three minutes; the browser ones run headless Chromium against the demo sites
+uv run pytest     # 222 tests, about three minutes; the browser ones run headless Chromium against the demo sites
 ```
 
 ## Layout
@@ -478,6 +495,7 @@ src/browser_agent/
   record.py     the signed, hash-chained run record, and verify
   recipe.py     verified recipes: a run that passed, replayed with no model through guarded.py, checked every time
   redact.py     personal values on a page replaced with placeholders before a model sees it
+  schedules.py  schedules run from the console, with a notification and a resume link when a run needs a person
 plugins/browser-agent/   the Claude Code plugin (the MCP server and the browse skill); .claude-plugin/marketplace.json lists it
 replay/         replay.yaml (which runs, and the words around them) and data/ (the recording the site is built from)
   llm/          agentllm, vendored: Anthropic, OpenAI, Gemini, OpenRouter, a local OpenAI-compatible server
@@ -510,3 +528,4 @@ Dockerfile, compose.yaml, .github/workflows/ci.yml, docs/ (screenshots)
 22. **Recorded runs are replayed as recipes after all.** The design turned down recorded click scripts because they fail silently. A recipe replays a run that passed with no model, under the same envelope, stops with a hand-off where the page changed, and the checker tests the evidence after every replay, so it fails loudly. DESIGN.md's decision is revised with the reasoning.
 23. **A change the task allows can wait for a person's yes, on the exact request.** The design's stops are for logins, bot checks and payments; the envelope's buttons went without a person. Approval prompts are clicked through when they come often and say little, so the person is asked only before a change and is shown the request itself, and the network guard lets only that request go. Unlike the login stop, the run keeps its browser open while it waits, because the form's typed values live in that page.
 24. **The model can be your own, and what it sees can be redacted.** The design sends the page list to the model in use. A `local:` provider runs the agent on the person's own model server, and redaction replaces personal values the task does not name before any model sees a page; the stops and the checker still judge the real page. Both are self-hosted only.
+25. **Tasks run on a schedule, and a stop sends a notification.** The design's person says the task "runs when it is asked to". A schedule asks for it: a task or recipe runs from the console every so often, and a run that stops for a person or does not pass sends a notification with a link to the run, where a login stop waits to be resumed. Self-hosted only.
