@@ -38,9 +38,32 @@ envelope confirmation on both protocol generations (2026-07-28 and the handshake
 could not be checked against Cursor's own documentation (it redirects to Grok Build). Streamable HTTP is not offered:
 stdio only, which keeps the server on the person's machine.
 
+### 2. A record of what the agent did that can be checked
+
+**The gap.** OpenAI's extension: "[OpenAI doesn't store a separate complete record of your browser actions from the
+extension](https://learn.chatgpt.com/docs/chrome-extension)". Claude in Chrome describes only
+"[permission history](https://support.claude.com/en/articles/12902446-claude-in-chrome-permissions-guide)". browser-use's
+co-founder, on removing step callbacks: enterprises have "[no supported place to put a policy, an approval or an audit
+record](https://github.com/browser-use/browser-use/pull/6414)", "a gap we can own", and a reply there: "An app-level log
+entry is self-attested". A vendor survey: 50% of organisations cannot produce a complete AI data-access audit record within
+a day ([Kiteworks](https://www.kiteworks.com/cybersecurity-risk-management/ai-agent-approval-gap-survey/), vendor-run).
+
+**What browser-agent does now.** Every run (console, `run`, `measure`, the MCP server) ends with `record.zip`: a SHA-256
+hash chain of the run, every step (the gate's decision, refused sites, the page text the driver saw, the screenshot's
+hash), the verdict (with the downloads' hashes) and a seal, signed with Ed25519 by a key made on first use and kept with the
+user's data. `browser-agent verify` names any change and whose key signed. The console and the hosted version offer the
+download; the MCP server's `finish` returns the record's path.
+
+**Proof.** [`tests/test_record.py`](../tests/test_record.py): nine kinds of edit each fail verification (a step's result, the
+verdict, a removed step, two steps swapped, the end cut off, a changed, missing or added file, the signature); a record
+rewritten and signed again with another key verifies only as "unknown key"; the console and the hosted version serve it
+to its owner only ([`tests/test_public.py`](../tests/test_public.py)).
+
+**Still open.** The key is local, so the record proves the bundle has not changed since this machine's key signed it,
+not that the machine was honest when it signed. An outside timestamp or transparency log would add that; it is not built.
+
 ## Not closed yet
 
-- A tamper-evident run record.
 - Verified recipes: record once, replay with no model, checked every time.
 - Exact approvals inside a run.
 - Your own model endpoint, and redaction of page values outside the envelope.

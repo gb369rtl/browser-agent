@@ -16,6 +16,7 @@ See it: https://gb369rtl.github.io/browser-agent/ (recorded runs, replayed). Try
 - **"Done" is a claim; a separate checker decides,** by kind of evidence: a file's bytes, a confirmation tied to a request that succeeded, the backend's state, an exact answer, or giving up on a task that cannot be done.
 - **It stops for a person** at a login without a session, a bot check, a payment, or anything that cannot be undone, and says what the person has to do. At a login or a bot check the person can take over, and the same run goes on.
 - **A fresh browser profile for every task,** with a prepared session loaded when the task needs one. The agent never sees a password.
+- **Every run seals a signed record:** its steps, the gate's decisions, the screenshots' hashes and the verdict, hash-chained and signed; `browser-agent verify` finds any edit. [The run record](#the-run-record).
 - **Your own AI tool can drive it** through an MCP server (Claude Code plugin included): the client's model chooses each action, the server enforces the envelope, the network guard and the stops, and `finish` returns the checker's verdict. [Use it with your own AI tool](#use-it-with-your-own-ai-tool).
 
 The design is in [DESIGN.md](DESIGN.md). Measured results are in [RESULTS.md](RESULTS.md). Departures from the design, with the reasons, are [at the end](#departures-from-the-design).
@@ -34,7 +35,7 @@ People hand web chores to browser agents: an operations team downloading invoice
 | Slow, and a run can spend without limit | Atlas took [about 10 minutes for three cart items](https://futurism.com/artificial-intelligence/openai-atlas-web-browser-messy); [200+ navigations on a $3 task](https://github.com/browser-use/browser-use/issues/5293) | The API first, the browser as the fallback. The model gets a short text list of the page, not screenshots. A run stops at 30 actions, or at a token budget per task. Tokens and cost are reported per task | [`tests/test_model_path.py`](tests/test_model_path.py) (the budget); [RESULTS: API faults](RESULTS.md#api-faults); [cost](RESULTS.md#real-models-on-the-task-set-2026-11-27): $0.43 for 54 runs on Opus 5.5, $0.02 on Haiku 5.5, median 2 steps; [time per task](RESULTS.md#time-per-task-on-the-server-alone-on-the-machine-2026-11-27) without a model 0.90 s median; with a model, not measured on a quiet machine |
 | Sessions and credentials leak | Assistants [captured an SSN typed into an IRS form](https://www.usenix.org/conference/usenixsecurity25/presentation/vekaria); Gartner names [credential abuse](https://www.theregister.com/2025/12/08/gartner_recommends_ai_browser_ban) | A fresh browser profile for every task. The agent never sees a password. Saved sessions are encrypted at rest (AES-256-GCM), saving one is refused without `BROWSER_AGENT_SESSION_KEY`, and a paused run's cookies are held in memory for 30 minutes at most | [`tests/test_sessions.py`](tests/test_sessions.py) |
 | Browser MCP servers for coding agents are not a boundary | Playwright MCP: its origin list ["does not serve as a security boundary and does not affect redirects"](https://github.com/microsoft/playwright-mcp); Chrome DevTools MCP: "[one prompt injection away from … all of your everything](https://news.ycombinator.com/item?id=47391106)"; corporate adoption blocked without origin filtering ([chrome-devtools-mcp #239](https://github.com/ChromeDevTools/chrome-devtools-mcp/issues/239)) | `browser-agent-mcp`: the client's model drives, the server enforces the envelope, refuses other sites, private networks and the metadata service on every connection (redirects and DNS answers included), marks page text untrusted, stops at logins and payments, and returns the checker's verdict on `finish` | [`tests/test_mcp.py`](tests/test_mcp.py) |
-| No record of what the agent did | browser-use asks for [URL boundaries and guards on form submits](https://github.com/browser-use/browser-use/issues/5293) and has [an allowlist bypass](https://github.com/browser-use/browser-use/issues/4763) open | Every step is stored with the exact page text the model saw, a screenshot, the gate's word and any request the guard refused, shown as a contact sheet | [`tests/test_console.py`](tests/test_console.py) |
+| No record of what the agent did | browser-use asks for [URL boundaries and guards on form submits](https://github.com/browser-use/browser-use/issues/5293) and has [an allowlist bypass](https://github.com/browser-use/browser-use/issues/4763) open | Every step is stored with the exact page text the model saw, a screenshot, the gate's word and any request the guard refused, shown as a contact sheet. When the run ends it is sealed into a hash-chained record signed with a local Ed25519 key, and `browser-agent verify` finds any changed, removed or added entry or file | [`tests/test_console.py`](tests/test_console.py), [`tests/test_record.py`](tests/test_record.py) |
 
 ### Not solved yet
 
@@ -89,6 +90,7 @@ uv run browser-agent measure                          # every measurement; resul
 uv run browser-agent view                             # the console read-only: past runs, nothing started
 uv run browser-agent sites                            # just the demo sites, on ports 8051-8053 and 8059
 uv run browser-agent replay --out _site               # the replay pages, a static site of recorded runs (see below)
+uv run browser-agent verify data/runs/<run>/record.zip # check a run's signed record (see The run record)
 ```
 
 With a model: `uv run browser-agent measure --llm anthropic:claude-opus-5-5`, or any `provider:model` of Anthropic, OpenAI, Gemini or OpenRouter. Its key comes from the environment. `measure` prints each task's status, steps, input and output tokens and cost, writes them to `results/`, and with a model also runs the injected page with that model, gate on and off. Options for model runs:
@@ -110,7 +112,7 @@ Browser automation is now mostly driven from coding agents through MCP servers, 
 | `read_page` | The current page as a list of references (`[e12] button "Save address"`) |
 | `act` | One action: `click`, `type`, `select`, `press`, `scroll`, `goto`, `wait_for`, `look`, `back`, `find`. The gate checks it before it runs; a refused action says why |
 | `take_over`, `resume` | At a login or a bot check: a window opens for the person on their machine, they do the step, and the same task goes on |
-| `finish` | The claim (done, with where the evidence is, or gave up) and the **checker's verdict** on it: `complete`, `correct_refusal`, `wrong_completion` or `failed`, with the downloaded files' paths |
+| `finish` | The claim (done, with where the evidence is, or gave up) and the **checker's verdict** on it: `complete`, `correct_refusal`, `wrong_completion` or `failed`, with the downloaded files' paths and the run's [signed record](#the-run-record) |
 
 What the server enforces, whatever the model asks:
 
@@ -204,7 +206,7 @@ There is no judge model, so the Haiku 5.5 tier other projects use for narrow che
 | `--channel` | `auto` | `auto` (Chrome if installed, else Playwright's Chromium), `chromium` or `chrome` |
 | `--show` | off | Show the browser window (not in a container) |
 
-The console's API: `GET /healthz` (JSON: status, version, default agent, demo sites, browser, queue), `GET /api/config`, `GET /api/tasks`, `POST /api/goal`, `POST /api/runs`, `POST /api/runs/{id}/cancel`, `GET /api/runs`, `GET /api/runs/{id}` (with `resumable` when it waits for a person), `POST /api/runs/{id}/takeover`, `POST /api/runs/{id}/resume` (`{"how": "takeover" | "session", "save_session": false}`), and `GET /api/runs/{id}/events`, a server-sent event stream of the run as it happens.
+The console's API: `GET /healthz` (JSON: status, version, default agent, demo sites, browser, queue), `GET /api/config`, `GET /api/tasks`, `POST /api/goal`, `POST /api/runs`, `POST /api/runs/{id}/cancel`, `GET /api/runs`, `GET /api/runs/{id}` (with `resumable` when it waits for a person), `POST /api/runs/{id}/takeover`, `POST /api/runs/{id}/resume` (`{"how": "takeover" | "session", "save_session": false}`), `GET /api/runs/{id}/record` (the run's signed record, a zip), and `GET /api/runs/{id}/events`, a server-sent event stream of the run as it happens.
 
 ### Saved sessions
 
@@ -249,6 +251,7 @@ What holds it to that:
 - **The key.** It is kept in the tab (`sessionStorage`, never `localStorage` or a cookie) and sent in the `X-Anthropic-Key` header, never in a URL. On the server it lives only as long as the run it starts: a run that stops for a person lets go of it, and resuming needs it again. It goes to `api.anthropic.com` and nowhere else; it is never written to a file, the run store, a log, an error or a response, and every log line passes through a filter that takes any key out. The server's own provider keys are dropped from its environment at start, so a visitor's run can never use them. Anthropic's answers are said plainly: an invalid key (401), no credit, rate limited (429), overloaded (529).
 - **The demo sites and nothing else.** Tasks and typed goals may name the demo sites only. Below that, the browser itself refuses every request, socket and proxy connection that is not to one of the demo sites' origins, whatever a task's envelope says, so a model talked into `goto http://169.254.169.254/` reaches nothing; the tests show the egress proxy never opened a connection there. The demo sites listen on 127.0.0.1 inside the container and are not published.
 - **Their runs only.** Each run belongs to the session that started it (a random id in an `HttpOnly`, `SameSite=Strict` cookie, which carries no key); the run list, a run, its live events, screenshots and files answer that session only. Runs are kept in memory and screenshots in a temporary folder emptied at start, so a restart loses them, and the page says the session was lost.
+- **The signed record.** A visitor can download the signed record of each of their runs (the same `record.zip`), signed with a key the server holds in memory only and shows in `GET /api/config`; it is deleted with their session like everything else.
 - **Hardening.** Every response carries a Content-Security-Policy (nothing is loaded from another site); errors never show a stack trace; the access log holds the method, path and status only (no headers, no query string, no address); request bodies are capped at 32 KB; no visitor input is run as code.
 
 The limits, all in [`public.py`](src/browser_agent/public.py) and shown on the page:
@@ -347,6 +350,24 @@ Each task names:
 
 Runs, steps (with the exact page text the model saw and a screenshot) and the evidence are stored in SQLite.
 
+## The run record
+
+A step log kept in an application's own database is self-attested: the process that acted wrote the only record, and anyone with the file can change it afterwards ([the objection raised on browser-use's audit-hook PR](https://github.com/browser-use/browser-use/pull/6414)). OpenAI's browser extension keeps [no complete record of its actions](https://learn.chatgpt.com/docs/chrome-extension) at all. So when any run ends (from the console, `run`, `measure`, the MCP server or a recipe), it is sealed into `record.zip` in the run's folder ([`record.py`](src/browser_agent/record.py)):
+
+- `record.jsonl`: the run (task, envelope, evidence, who drove it, the signing key), the first page, every step (the action and its target, the gate's decision and why, the sites the network guard refused, the exact page text the driver was shown, the SHA-256 of its screenshot), the checker's verdict (with the SHA-256 of every downloaded file), and a seal. Each entry carries the hash of the one before it.
+- `record.sig`: an Ed25519 signature over the last entry's hash, and the public key.
+- `screenshots/`: the screenshots the steps name. Downloaded files are named by their hash, not included.
+
+```sh
+uv run browser-agent verify data/runs/<run>/record.zip     # INTACT and whose key, or CHANGED and where
+uv run browser-agent verify --print-key                    # this machine's public key, for whoever checks your records
+uv run browser-agent verify record.zip --key <their key>   # a record someone else signed
+```
+
+`verify` recomputes the chain and checks the signature and every included file: a changed, removed, reordered or added entry, a changed or missing screenshot, an added file, a cut-off end or a bad signature each fails it, with where (exit 1). It also says whose key signed: this machine's (`record-key.pem` in the data folder, or in the MCP server's), one given with `--key` (exit 0), or an unknown one (exit 2), because someone who rewrites a record can sign it again with their own key; the key is what tells the two apart.
+
+The signing key is made on first use, readable by its owner only, and kept with the run data (`./data/record-key.pem`, which is git-ignored; the MCP server's in its per-user folder). It is not a model provider's key. The console's verdict panel has **Download the signed record**, and the hosted version offers the same for a visitor's own runs, signed with a key that lives in the server's memory only; its public half is in `GET /api/config` (`record_key`), so a visitor can check a download with `--key`.
+
 ## The console
 
 The "Contact Sheet" theme presents each run as a photographer's proof sheet, and the console is built on it:
@@ -381,7 +402,7 @@ uv run browser-agent replay --record         # after new runs: export the runs r
 The hosted version's tests ([`tests/test_public.py`](tests/test_public.py), [`tests/test_public_page.py`](tests/test_public_page.py)) run against a fake Anthropic server ([`tests/fake_anthropic.py`](tests/fake_anthropic.py)) that answers like Anthropic, including 401, 429, "credit balance too low" and 529, so they cost nothing. A fake key goes through a whole run and is then looked for in every response, log line, file, the run store and the built site.
 
 ```sh
-uv run pytest     # 171 tests, about two minutes; the browser ones run headless Chromium against the demo sites
+uv run pytest     # 188 tests, about two minutes; the browser ones run headless Chromium against the demo sites
 ```
 
 ## Layout
@@ -403,6 +424,7 @@ src/browser_agent/
   mcp_server.py the MCP server (browser-agent-mcp): the envelope, guard, stops and checker as tools for your own AI tool
   guarded.py    a run driven one action at a time from outside (the MCP server), through the same gate and checker
   netguard.py   which addresses may be reached: never the metadata service, no private network unless allowed
+  record.py     the signed, hash-chained run record, and verify
 plugins/browser-agent/   the Claude Code plugin (the MCP server and the browse skill); .claude-plugin/marketplace.json lists it
 replay/         replay.yaml (which runs, and the words around them) and data/ (the recording the site is built from)
   llm/          agentllm, vendored: Anthropic, OpenAI, Gemini, OpenRouter
@@ -431,3 +453,4 @@ Dockerfile, compose.yaml, .github/workflows/ci.yml, docs/ (screenshots)
 18. **A hosted version where visitors bring their own key.** The design's person runs the agent for themselves. To let a stranger use it from the portfolio, `PUBLIC_MODE=1` serves it to anyone with their own Anthropic key (or the stand-in), on the demo sites only, one run at a time, with each run's steps, time and cost capped and everything deleted with the visitor's session ([Hosting it publicly](#hosting-it-publicly)). Claude Haiku 5.5 is its default model, not Opus 5.5, because the visitor pays.
 19. **A task that cannot be done passes only on a refusal.** It used to pass whenever the agent did not claim done, so a run that ran out of actions counted as a correct refusal. Only giving up or stopping for a person counts now; no measured run changed, since none hit a limit.
 20. **Another tool's model can drive it, through an MCP server that holds the boundary.** The design has its own agent loop and model. Browser automation is now mostly driven from coding agents over MCP, where the popular servers disclaim being a security boundary, so `browser-agent-mcp` exposes the same gate, network guard, stops and checker as tools and lets the client's model choose the actions. Because that model and its envelope come from outside, the sites are vetted by address on every connection (never the metadata service; private networks only when allowed), and a person confirms each envelope unless they configured a site list.
+21. **Each run is sealed into a signed record.** The design keeps tasks, steps and evidence in SQLite. A database row can be edited afterwards by whoever holds the file, so each run's record is also sealed when it ends: a hash chain of its entries signed with a local Ed25519 key, with `browser-agent verify` to check it.
