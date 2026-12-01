@@ -87,6 +87,19 @@ class Harness:
         return run_task(task, llm, self.opener(enforce), self.store, self.adapters(), state_client=self.client, enforce=enforce,
                         effort=self.effort, budget_tokens=self.budget_tokens, **live)
 
+    def replay_recipe(self, recipe: dict, *, run_id: str, source: str = "recipe") -> RunResult:
+        """Replay a recipe with no model on these sites (the console's schedules). Not in public mode."""
+        from .guarded import GuardedRun
+        from .recipe import replay, task_of
+
+        if self.public:
+            raise ValueError("Recipes are for running yourself; the hosted version does not replay them.")
+        self.reset()
+        run = GuardedRun(task_of(recipe), store=self.store, work=self.work, sessions=self.sessions, run_id=run_id, driver="recipe (no model)",
+                         source=source, headless=self.headless, channel=self.channel, allow_private=True, redact=self.redact,
+                         route=[f"recipe '{recipe['name']}', saved from run {recipe.get('from_run')}", "browser, replayed with no model"])
+        return replay(recipe, run)
+
     def resume(self, resume: Resume, **live: Any) -> RunResult:
         """Go on with a paused run, after a person did the step it stopped at. The demo sites are not reset: it is the same run."""
         p = resume.paused

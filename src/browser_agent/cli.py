@@ -12,6 +12,9 @@
     browser-agent recipe save RUN_ID --name N    save a run the checker passed as a recipe (signed)
     browser-agent recipe run NAME [--demo]       replay it with no model, under the same envelope, checked by the checker
     browser-agent recipe list                    the saved recipes
+    browser-agent schedule add NAME --every 1d (--task ID | --recipe NAME) [--agent A] [--notify URL]
+                                                 run it by itself from the console, and tell a person when it needs one
+    browser-agent schedule list | remove NAME
 
 Without --llm the agent is the rule-based stand-in (no key). With --llm, for example
 anthropic:claude-opus-5-5, the model's key comes from the environment.
@@ -113,6 +116,16 @@ def main(argv: list[str] | None = None) -> int:
                                                        "saved from the console's demo runs")
     rc.add_argument("--allow-private", action="store_true", help="run: let the replay reach loopback and private addresses")
     rc.add_argument("--show", action="store_true", help="run: show the browser window")
+    sc = sub.add_parser("schedule", help="run a task or recipe by itself from the console, and tell a person when a run needs one")
+    sc.add_argument("what", choices=["add", "list", "remove"])
+    sc.add_argument("name", nargs="?", help="the schedule's name")
+    sc.add_argument("--every", help="add: how often: 30m, 6h, 1d or 1w")
+    sc.add_argument("--task", help="add: a task id from the task set")
+    sc.add_argument("--recipe", help="add: a saved recipe's name (replayed with no model)")
+    sc.add_argument("--agent", default="rules", help="add, with --task: the stand-in (rules) or provider:model, its key from the environment")
+    sc.add_argument("--notify", default="", help="add: where to tell a person when a run does not pass or stops for one: an ntfy "
+                                                 "topic (https://ntfy.sh/your-topic), a Slack webhook, or any URL that takes a POST")
+    sc.add_argument("--data", type=Path, default=DATA)
     args = p.parse_args(argv)
 
     if args.command == "serve":
@@ -125,6 +138,8 @@ def main(argv: list[str] | None = None) -> int:
         return verify(args)
     if args.command == "recipe":
         return recipe(args)
+    if args.command == "schedule":
+        return schedule(args)
 
     if args.command == "sites":
         from .sites.run import demo_sites
@@ -279,6 +294,35 @@ def recipe(args: argparse.Namespace) -> int:
     return 0 if result.status == "complete" else 1
 
 
+def schedule(args: argparse.Namespace) -> int:
+    from .schedules import Schedule, Schedules, parse_every
+
+    book = Schedules(args.data / "schedules.json")
+    try:
+        if args.what == "list":
+            items = book.all()
+            for s in items:
+                what = f"task {s.task} ({s.agent})" if s.task else f"recipe {s.recipe}"
+                when = time.strftime("%Y-%m-%d %H:%M", time.localtime(s.next_at))
+                print(f"{s.name:24} every {s.every // 60} min  {what:40} next {when}  last: {s.last_status or 'never run'}"
+                      + (f"  notify {s.notify}" if s.notify else ""))
+            print("" if items else "no schedules")
+            return 0
+        if not args.name:
+            raise ValueError("Give the schedule's name.")
+        if args.what == "remove":
+            print("removed" if book.remove(args.name) else f"there is no schedule {args.name!r}")
+            return 0
+        s = book.add(Schedule(args.name, parse_every(args.every or ""), task=args.task, recipe=args.recipe, agent=args.agent,
+                              notify=args.notify))
+    except ValueError as exc:
+        print(f"browser-agent schedule: {exc}", file=sys.stderr)
+        return 2
+    print(f"added '{s.name}': it runs from the console (browser-agent serve) every {s.every // 60} minutes, the first time on the "
+          "console's next check" + (f", and tells {s.notify} when a run needs a person" if s.notify else ""))
+    return 0
+
+
 def run_recipe(args: argparse.Namespace, recipe: dict):
     """Replay a recipe with no model: through the same envelope, guard and checker, sealed into a signed record."""
     from .guarded import GuardedRun
@@ -387,7 +431,13 @@ def serve(args: argparse.Namespace) -> int:
     if (stale := store.interrupted()):
         print(f"marked {stale} run(s) left unfinished by an earlier server as interrupted")
     with demo_sites(ports, host=args.host) as sites:
-        runner = Runner(Harness(sites, args.data, store, headless=not args.show, channel=channel, redact=args.redact), store)
+        harness = Harness(sites, args.data, store, headless=not args.show, channel=channel, redact=args.redact)
+        runner = Runner(harness, store)
+        from .schedules import Scheduler, Schedules
+
+        base = os.environ.get("BROWSER_AGENT_URL") or f"http://{_shown(args.host)}:{args.port}"
+        scheduler = Scheduler(Schedules(args.data / "schedules.json"), runner, recipes=args.data / "recipes", signer=harness.signer,
+                              base_url=base).start()
         print("demo sites: " + ", ".join(f"{k} {v}" for k, v in sites.items() if k != "apps"))
         print(f"agent by default: {agent_label(default_agent())}" + ("; personal values on pages are redacted before the model sees them"
                                                                        if args.redact else ""))
@@ -395,6 +445,7 @@ def serve(args: argparse.Namespace) -> int:
         try:
             uvicorn.run(app(store, args.data / "runs", runner), host=args.host, port=args.port, log_level="warning")
         finally:
+            scheduler.close()
             runner.close(timeout=10)
     return 0
 

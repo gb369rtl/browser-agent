@@ -270,6 +270,25 @@ class Runner:
         self.jobs.put((run_id, task, llm))
         return run_id
 
+    def h_tasks(self) -> list[Task]:
+        """The task set, with the demo sites where they run now."""
+        from .tasks import load_tasks
+
+        return load_tasks(sites=self.sites)
+
+    def submit_recipe(self, recipe: dict[str, Any], source: str = "recipe") -> str:
+        """Queue a recipe's replay (no model) like any run; the schedules use this."""
+        from .recipe import task_of
+
+        task = task_of(recipe)
+        run_id = uuid.uuid4().hex[:12]
+        self.store.start(run_id, task, "recipe (no model)", status="queued", source=source)
+        live = Live()
+        live.add("queued", {"ahead": self.waiting() + (1 if self.current else 0), "agent": "recipe (no model)"})
+        self.live[run_id] = live
+        self.jobs.put((run_id, recipe, None))
+        return run_id
+
     # ---- a run stopped for a person: take over, resume ------------------------------------------------------
     def _held(self, run_id: str) -> Paused | None:
         with self._lock:
@@ -461,6 +480,8 @@ class Runner:
             try:
                 if isinstance(task, Resume):
                     result = self.h.resume(task, run_id=run_id, on_event=live.add, should_stop=stop, **limits)
+                elif isinstance(task, dict):  # a recipe: replayed with no model
+                    result = self.h.replay_recipe(task, run_id=run_id, source=self.store.run(run_id)["run"].get("source") or "recipe")
                 else:
                     result = self.h.run(task, llm, run_id=run_id, on_event=live.add, should_stop=stop, **limits)
                 if result.paused is not None:
