@@ -77,6 +77,11 @@ class StartRun(BaseModel):
     draft: dict[str, Any] | None = None
     rerun: str | None = Field(None, max_length=40)
     session: bool | None = None  # for a rerun: load the site's saved session (after a login hand-off)
+    ask_before_changes: bool = False  # exact approvals: wait for a person's yes on the exact request before any change is sent
+
+
+class Answer(BaseModel):
+    approve: bool
 
 
 class ResumeRun(BaseModel):
@@ -326,7 +331,7 @@ def app(db: str | Path | Store, shots: str | Path, runner: Runner | None = None,
                 task = build_task(body.goal or "", body.draft or read_goal(body.goal or "").to_dict(), r.sites)
                 source = "typed goal"
             if public is None:
-                run_id = r.submit(task, body.agent or default_agent(), source)
+                run_id = r.submit(task, body.agent or default_agent(), source, ask=body.ask_before_changes)
             else:
                 pub.task_ok(task, public.demo)
                 with public.lock:  # "is it free?" and "start it" together, so two visitors cannot both start
@@ -335,7 +340,7 @@ def app(db: str | Path | Store, shots: str | Path, runner: Runner | None = None,
                     address = pub.client_address(request.headers, request.client.host if request.client else None)
                     if not public.per_address.take(address):
                         raise HTTPException(429, f"That is {pub.RUNS_PER_HOUR} runs from your address in the last hour. Try again later.")
-                    run_id = r.submit(task, body.agent, source, llm=llm, limits=limits, key=key)
+                    run_id = r.submit(task, body.agent, source, llm=llm, limits=limits, key=key, ask=body.ask_before_changes)
                     visitor(request).runs.append(run_id)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from None
@@ -347,6 +352,17 @@ def app(db: str | Path | Store, shots: str | Path, runner: Runner | None = None,
         for_s = public.busy_for() if public else None
         since = f" (it started {round(for_s)} s ago; a run stops after {pub.MAX_SECONDS // 60} minutes at most)" if for_s else ""
         return (f"Busy: another visitor's run is going on{since}, and this server runs one at a time. Try again in a minute.")
+
+    @api.post("/api/runs/{run_id}/approve")
+    def approve(run_id: str, body: Answer, request: Request) -> dict[str, Any]:
+        """A person's answer to the change a run is waiting on: approve sends exactly the request shown, and nothing else."""
+        r = need_runner()
+        mine(request, run_id)
+        try:
+            r.answer(run_id, body.approve)
+        except LookupError as exc:
+            raise HTTPException(409, str(exc)) from None
+        return {"ok": True, "approved": body.approve}
 
     @api.post("/api/runs/{run_id}/cancel")
     def cancel(run_id: str, request: Request) -> dict[str, Any]:
@@ -422,6 +438,7 @@ def app(db: str | Path | Store, shots: str | Path, runner: Runner | None = None,
         data["live"] = not isinstance(live, dict) and not live.finished
         data["resumable"] = runner.resumable(run_id) if runner and not data["live"] else None
         data["record"] = record_info(data) if not data["live"] else None
+        data["approval"] = runner.waiting_approval(run_id) if runner else None
         if public is not None and data["resumable"]:
             data["resumable"]["can_take_over"] = False  # nobody at this server's screen
         return data

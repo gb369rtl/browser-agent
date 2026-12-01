@@ -173,9 +173,20 @@ class Live:
             self.finished = True
 
 
+@dataclass
+class Approval:
+    """A change waiting for a person's yes or no: the exact request, and their answer when it comes."""
+
+    request: dict[str, Any]
+    since: float = field(default_factory=time.time)
+    answer: bool | None = None
+    event: threading.Event = field(default_factory=threading.Event)
+
+
 class Runner:
     KEEP = 50  # finished runs whose event logs stay in memory; older ones are read back from the store
     PAUSE_TTL = 30 * 60  # seconds a run stopped at a login or bot check can still be resumed
+    APPROVAL_WAIT = 5 * 60  # seconds a run waits, browser open, for a person to approve or decline a change (public mode: 2 minutes)
 
     def __init__(self, harness: Any, store: Store, start: bool = True, drop_keys: bool = False):
         """drop_keys (public mode): a run driven by a visitor's key lets go of it when it stops for a person."""
@@ -188,6 +199,10 @@ class Runner:
         self.current: str | None = None
         self.paused: dict[str, Paused] = {}
         self.windows: dict[str, TakeOver] = {}
+        self.asks: set[str] = set()  # runs whose changes need a person's approval, request by request
+        self.approvals: dict[str, Approval] = {}  # the change each such run is waiting on now
+        if drop_keys:
+            self.APPROVAL_WAIT = 2 * 60
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
         if start:
@@ -218,14 +233,17 @@ class Runner:
         return self.current is not None or self.waiting() > 0
 
     def submit(self, task: Task, agent: str, source: str, *, llm: LLM | None = None, limits: dict[str, Any] | None = None,
-               key: str | None = None) -> str:
-        """llm: the model to use instead of the agent id's (public mode: built with the visitor's key, which is `key`)."""
+               key: str | None = None, ask: bool = False) -> str:
+        """llm: the model to use instead of the agent id's (public mode: built with the visitor's key, which is `key`).
+        ask: exact approvals: before any change is sent, the run waits for a person to approve the exact request."""
         from . import public
 
         llm = llm or make_agent(agent)
         run_id = uuid.uuid4().hex[:12] if not self.drop_keys else secrets.token_hex(12)  # public: unguessable as well as unique
         ahead = self.waiting() + (1 if self.current else 0)
         self.limits[run_id] = dict(limits or {})
+        if ask:
+            self.asks.add(run_id)
         if key:
             self.keys[run_id] = key
             public.hold(key)
@@ -345,6 +363,34 @@ class Runner:
         self.store.update(run_id, status="queued", handoff=None)
         self.jobs.put((run_id, Resume(p, state, go_on, said, evidence), None))
 
+    # ---- exact approvals: a change waits for a person, with the browser still open --------------------------------------
+    def waiting_approval(self, run_id: str) -> dict[str, Any] | None:
+        a = self.approvals.get(run_id)
+        return None if a is None else {**a.request, "since": a.since, "until": a.since + self.APPROVAL_WAIT}
+
+    def answer(self, run_id: str, approve: bool) -> None:
+        """A person's answer to the change a run is waiting on. LookupError: it is not waiting for one."""
+        a = self.approvals.get(run_id)
+        if a is None or a.event.is_set():
+            raise LookupError("This run is not waiting for an approval now.")
+        a.answer = bool(approve)
+        a.event.set()
+
+    def _asker(self, run_id: str, live: Live) -> Callable[[dict[str, Any]], bool | None]:
+        def ask(request: dict[str, Any]) -> bool | None:
+            a = Approval(request)
+            self.approvals[run_id] = a
+            live.add("approval", {**request, "until": a.since + self.APPROVAL_WAIT})
+            try:
+                while not a.event.wait(0.25):
+                    if live.cancel or time.time() - a.since > self.APPROVAL_WAIT:
+                        break
+            finally:
+                self.approvals.pop(run_id, None)
+            live.add("approved" if a.answer else "declined" if a.answer is False else "unanswered", {"step": request.get("step")})
+            return a.answer
+        return ask
+
     def cancel(self, run_id: str) -> bool:
         live = self.live.get(run_id)
         if live is None or live.finished:
@@ -364,9 +410,12 @@ class Runner:
             self.paused.pop(run_id, None)
             if (w := self.windows.pop(run_id, None)):
                 w.discard()
+        if (a := self.approvals.get(run_id)) is not None:
+            a.event.set()  # nobody will answer now: the run ends without sending the change
         if live is None or live.finished:
             self.live.pop(run_id, None)
             self.limits.pop(run_id, None)
+            self.asks.discard(run_id)
         release(self.keys.pop(run_id, None))
 
     def _prune(self) -> None:
@@ -391,7 +440,9 @@ class Runner:
             self.current = run_id
             live.add("running", {})
             stop: Callable[[], bool] = lambda live=live: live.cancel  # noqa: E731
-            limits = self.limits.get(run_id, {})
+            limits = dict(self.limits.get(run_id, {}))
+            if run_id in self.asks:
+                limits["ask"] = self._asker(run_id, live)
             try:
                 if isinstance(task, Resume):
                     result = self.h.resume(task, run_id=run_id, on_event=live.add, should_stop=stop, **limits)

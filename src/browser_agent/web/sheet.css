@@ -156,17 +156,17 @@ button.plain:hover { background: #F4F6F8; }
 .status .err { color: var(--handoff); font-weight: 600; }
 
 /* the hand-off: a person is needed */
-#handoff { margin-top: 12px; background: var(--sheet); display: grid; grid-template-columns: 1fr 260px; border: 2px solid var(--handoff); }
-#handoff:not(:has(figure)) { grid-template-columns: 1fr; }
-#handoff .edge-print { grid-column: 1 / -1; background: var(--rebate); color: var(--edge); font: 600 12px/18px var(--mono); padding: 4px 12px; letter-spacing: .02em; }
-#handoff .body { padding: 12px 16px 14px; }
-#handoff h3 { margin: 0 0 6px; font-size: 18px; line-height: 26px; color: var(--handoff); }
-#handoff .needs { font-size: 17px; line-height: 25px; margin: 0 0 8px; }
-#handoff .why { color: var(--ink-2); margin: 0 0 10px; font-size: 14px; }
-#handoff .acts { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
-#handoff figure { margin: 0; background: var(--rebate); padding: 8px; }
-#handoff figure img { width: 100%; height: auto; display: block; background: var(--sheet); }
-#handoff figcaption { color: var(--edge); font: 11px/16px var(--mono); padding-top: 4px; overflow-wrap: anywhere; }
+:is(#handoff, #approval) { margin-top: 12px; background: var(--sheet); display: grid; grid-template-columns: 1fr 260px; border: 2px solid var(--handoff); }
+:is(#handoff, #approval):not(:has(figure)) { grid-template-columns: 1fr; }
+:is(#handoff, #approval) .edge-print { grid-column: 1 / -1; background: var(--rebate); color: var(--edge); font: 600 12px/18px var(--mono); padding: 4px 12px; letter-spacing: .02em; }
+:is(#handoff, #approval) .body { padding: 12px 16px 14px; }
+:is(#handoff, #approval) h3 { margin: 0 0 6px; font-size: 18px; line-height: 26px; color: var(--handoff); }
+:is(#handoff, #approval) .needs { font-size: 17px; line-height: 25px; margin: 0 0 8px; }
+:is(#handoff, #approval) .why { color: var(--ink-2); margin: 0 0 10px; font-size: 14px; }
+:is(#handoff, #approval) .acts { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
+:is(#handoff, #approval) figure { margin: 0; background: var(--rebate); padding: 8px; }
+:is(#handoff, #approval) figure img { width: 100%; height: auto; display: block; background: var(--sheet); }
+:is(#handoff, #approval) figcaption { color: var(--edge); font: 11px/16px var(--mono); padding-top: 4px; overflow-wrap: anywhere; }
 
 /* the strip: frames on the rebate */
 .strip-wrap { margin-top: 12px; background: var(--rebate); }
@@ -248,3 +248,12 @@ table.log { width: 100%; border-collapse: collapse; font-size: 14px; }
 @media (max-width: 520px) { .head { grid-template-columns: 1fr; } .rebate { gap: 2px 16px; } table.log { min-width: 620px; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important;
   transition-duration: .01ms !important; scroll-behavior: auto !important; } }
+
+/* exact approvals: the request a change would send, shown before it goes */
+#approval { border-color: var(--ink); }
+#approval h3 { color: var(--ink); }
+.request { border-collapse: collapse; margin: 6px 0 10px; font-size: 14px; max-width: 100%; }
+.request th { text-align: left; font-weight: 600; padding: 3px 14px 3px 0; vertical-align: top; color: var(--ink-2); white-space: nowrap; }
+.request td { padding: 3px 0; overflow-wrap: anywhere; }
+.gate.approved { color: var(--done); }
+.gate.declined { color: var(--handoff); }

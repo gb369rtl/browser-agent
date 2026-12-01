@@ -123,6 +123,8 @@
             <p class="hint" id="estimate"></p>
           </div>
           <p class="note" id="agent-note"></p>
+          <label class="check"><input type="checkbox" id="ask" checked> Ask me before any change is sent, and show me the exact
+            request</label>
         </fieldset>
         <div class="go">
           <button type="submit" class="primary" id="go">Start</button>
@@ -136,6 +138,7 @@
     <section id="run" hidden aria-label="The run">
       <dl class="head" id="head"></dl>
       <div class="status" id="status" role="status" aria-live="polite"></div>
+      <section class="handoff approval" id="approval" hidden aria-labelledby="approval-title" aria-live="polite"></section>
       <section class="handoff" id="handoff" hidden aria-labelledby="handoff-title"></section>
       <div class="strip-wrap">
         <div class="strip-bar"><span id="strip-count" aria-hidden="true"></span>
