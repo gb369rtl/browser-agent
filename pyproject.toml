@@ -13,6 +13,7 @@ dependencies = [
     "fastapi>=0.165.0",
     "google-genai>=3.6.1",
     "httpx>=0.28.1",
+    "mcp>=2.3.0",
     "openai>=3.57.0",
     "playwright>=1.65.2",
     "pydantic>=2.14.4",
@@ -27,6 +28,7 @@ build-backend = "uv_build"
 
 [project.scripts]
 browser-agent = "browser_agent.cli:main"
+browser-agent-mcp = "browser_agent.mcp_server:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
