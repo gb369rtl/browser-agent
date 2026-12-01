@@ -8,6 +8,7 @@
     browser-agent session NAME URL               sign in to a site in a window and save the session, encrypted
     browser-agent replay [--out _site]           the replay pages: a static site of the recorded runs in replay/
     browser-agent replay --record                export the runs replay/replay.yaml names from data/runs.db into replay/data/
+    browser-agent verify BUNDLE [--key KEY]      check a run's signed record: unchanged, and whose key signed it
 
 Without --llm the agent is the rule-based stand-in (no key). With --llm, for example
 anthropic:claude-opus-5-5, the model's key comes from the environment.
@@ -88,6 +89,13 @@ def main(argv: list[str] | None = None) -> int:
     rp.add_argument("--record", action="store_true",
                     help="instead, export the runs replay.yaml names from the run store into ROOT/data/ (screenshots as WebP, with Chromium)")
     rp.add_argument("--data", type=Path, default=DATA, help="with --record: the run store's folder (default ./data, or BROWSER_AGENT_DATA)")
+    vf = sub.add_parser("verify", help="check a run's signed record (record.zip): whether anything in it was changed, and whose key signed it")
+    vf.add_argument("bundle", nargs="?", type=Path, help="the record: record.zip in a run's folder, or one downloaded from the console")
+    vf.add_argument("--key", action="append", default=[], help="a public key you trust (base64, or a file holding it): the signer's, "
+                                                             "from their console or `browser-agent verify --print-key` on their machine")
+    vf.add_argument("--data", type=Path, default=DATA, help="the data folder whose record key counts as this machine's (default ./data); "
+                                                           "the MCP server's folder is checked too")
+    vf.add_argument("--print-key", action="store_true", help="print this machine's public record key, to give to whoever checks your records")
     args = p.parse_args(argv)
 
     if args.command == "serve":
@@ -96,6 +104,8 @@ def main(argv: list[str] | None = None) -> int:
         return save_session(args)
     if args.command == "replay":
         return replay(args)
+    if args.command == "verify":
+        return verify(args)
 
     if args.command == "sites":
         from .sites.run import demo_sites
@@ -197,6 +207,24 @@ def save_session(args: argparse.Namespace) -> int:
     path = sessions.save(args.name, state)
     print(f"saved {path} ({len(state.get('cookies', []))} cookies), encrypted with {KEY_VAR}")
     return 0
+
+
+def verify(args: argparse.Namespace) -> int:
+    """Exit 0: intact and signed by a known key; 1: changed, or not a record; 2: intact, signed by a key nobody vouched for."""
+    from .mcp_server import user_data
+    from .record import KEY_FILE, Signer, local_public_keys, say
+    from .record import verify as check_bundle
+
+    if args.print_key:
+        signer = Signer.load_or_create(args.data / KEY_FILE)
+        print(f"{signer.public_b64}\n{signer.id} ({signer.path})")
+        return 0
+    if args.bundle is None:
+        print("browser-agent verify: give the record to check (a run's record.zip).", file=sys.stderr)
+        return 2
+    report = check_bundle(args.bundle, known=local_public_keys(args.data, user_data()), given=args.key)
+    print(say(report, args.bundle))
+    return report.code
 
 
 def replay(args: argparse.Namespace) -> int:

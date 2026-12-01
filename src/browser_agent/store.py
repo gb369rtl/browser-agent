@@ -47,6 +47,8 @@ ADDED = {
 
 
 class Store:
+    recorder: Any = None  # record.Recorder: seals each run's signed record when the run ends
+
     def __init__(self, path: str | Path = ":memory:"):
         if path != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)

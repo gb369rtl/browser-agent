@@ -227,6 +227,9 @@ table.log { width: 100%; border-collapse: collapse; font-size: 14px; }
   background-repeat: no-repeat; background-color: var(--sheet); left: 4px; top: 4px; }
 .lens figcaption { font-size: 12px; color: var(--ink-2); padding: 2px 4px; }
 .caught { margin-top: 8px; padding: 6px 10px; background: var(--handoff); color: #fff; font-weight: 600; }
+.record { margin: 10px 0 0; font-size: 14px; line-height: 20px; }
+.record a { font-weight: 600; }
+.record .sub { color: var(--ink-2); }
 
 @media (max-width: 900px) {
   .wrap { grid-template-columns: 1fr; }

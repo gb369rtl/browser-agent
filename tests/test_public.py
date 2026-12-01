@@ -137,6 +137,29 @@ def test_a_stand_in_session_end_to_end_and_its_runs_are_its_own(world, tmp_path)
         assert files_under(tmp_path / "runs") == [] and state.store.runs() == []
 
 
+def test_a_visitor_downloads_their_runs_signed_record_and_nobody_else_can(world, tmp_path):
+    from browser_agent.record import verify
+
+    with hosted(world, tmp_path) as (api, state, seen):
+        a = visitor(api, seen)
+        signer = a.get("/api/config").json()["record_key"]
+        run_id = start(a, task_id="invoice-november", agent="rules")
+        follow(a, run_id)
+        record = a.get(f"/api/runs/{run_id}").json()["record"]
+        assert record["key_id"] == signer["id"]
+        got = a.get(record["url"])
+        assert got.status_code == 200 and got.headers["content-type"] == "application/zip"
+        bundle = tmp_path.parent / f"{tmp_path.name}-record.zip"
+        bundle.write_bytes(got.content)
+        report = verify(bundle, given=[signer["public_key"]])  # checked against the key the page shows
+        assert report.intact and report.code == 0
+        assert not (tmp_path / "record-key.pem").exists()  # the hosted key lives in memory only
+        b = visitor(api, seen, "198.51.100.4")
+        assert b.get(record["url"]).status_code == 404
+        a.post("/api/session/end")
+        assert a.get(record["url"]).status_code == 404 and files_under(tmp_path / "runs") == []
+
+
 # ---- the visitor's key ----------------------------------------------------------------------------------------------
 def test_the_key_goes_to_anthropic_only_and_is_written_nowhere(world, tmp_path, caplog, capfd):
     caplog.set_level(logging.DEBUG)
