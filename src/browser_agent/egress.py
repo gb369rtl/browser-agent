@@ -10,6 +10,11 @@ It is a plain forwarder and decrypts nothing:
 - an absolute-form request (GET http://host:port/path): forwarded with `Connection: close`, one request per client
   connection, so a kept-alive connection can never carry a second request to a different site.
 Anything else is refused with 403 and recorded, so the agent and the run's log can say what was stopped.
+
+When the sites come from outside (the MCP server, recipes), `allow_private` is set (True or False) and every connection
+is vetted by address too (netguard.py): the host name is resolved, every address it resolves to must pass, and the
+proxy connects to an address it checked. So an allowed name that resolves to the cloud metadata service, or to a
+private address when those are not allowed, reaches nothing, whatever it resolved to when the task was opened.
 """
 
 from __future__ import annotations
@@ -18,6 +23,8 @@ import asyncio
 import threading
 from collections.abc import Iterable
 from urllib.parse import urlsplit
+
+from .netguard import vet_addresses
 
 DEFAULT_PORTS = {"http": 80, "ws": 80, "https": 443, "wss": 443}
 HOP_BY_HOP = ("proxy-connection:", "connection:", "keep-alive:", "proxy-authorization:", "te:", "trailer:", "upgrade:")
@@ -35,8 +42,11 @@ def host_port(origin: str) -> str | None:
 class Egress:
     """A filtering proxy on 127.0.0.1, in a thread of its own. start(), then give the browser `server`; stop() after."""
 
-    def __init__(self, origins: Iterable[str]):
+    def __init__(self, origins: Iterable[str], allow_private: bool | None = None):
+        """allow_private: None trusts the names (the console's own tasks, the demo sites); True or False vets the
+        addresses each name resolves to on every connection, with private and loopback ones allowed or not."""
         self.allowed = {hp for o in origins if (hp := host_port(o.rstrip("/")))}
+        self.allow_private = allow_private
         self.port = 0
         self._refused: list[str] = []
         self.connected: list[str] = []  # every host:port it opened a connection to, in order (what actually left the proxy)
@@ -134,10 +144,18 @@ class Egress:
             self._refuse(label)
             await self._answer(writer, 403, f"{label} is not on this task's allowed list")
             return
+        connect_to = host
+        if self.allow_private is not None:
+            addresses, why = await asyncio.to_thread(vet_addresses, host, port, self.allow_private)
+            if why:
+                self._refuse(label)
+                await self._answer(writer, 403, f"{label} is refused: {why}")
+                return
+            connect_to = addresses[0]
         with self._lock:
             self.connected.append(key.lower())
         try:
-            up_reader, up_writer = await asyncio.wait_for(asyncio.open_connection(host, port), 10)
+            up_reader, up_writer = await asyncio.wait_for(asyncio.open_connection(connect_to, port), 10)
         except (OSError, TimeoutError):
             await self._answer(writer, 502, f"{label} could not be reached")
             return

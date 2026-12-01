@@ -122,16 +122,19 @@ class Browser:
     def __init__(self, task: Task, run_dir: Path, sessions: Sessions | None = None, *, headless: bool = True, channel: str | None = "auto",
                  enforce: bool = True, screenshots: bool = True, state: dict[str, Any] | None = None, start: str | None = None,
                  shots: int = 0, downloads: list[Path] | None = None, responses: list[tuple[str, str, int]] | None = None,
-                 only: list[str] | None = None, extra_args: tuple[str, ...] = ()):
+                 only: list[str] | None = None, extra_args: tuple[str, ...] = (), allow_private: bool | None = None):
         """state, start, shots, downloads and responses are for a run that goes on after a hand-off: the person's cookies and
         storage instead of the task's session, the page to go on from, and what the run had before it stopped.
         only: the origins anything may be loaded from at all (public mode: the demo sites), on top of the envelope.
-        extra_args: more Chromium switches (public mode: --disable-dev-shm-usage, for a container's small /dev/shm)."""
+        extra_args: more Chromium switches (public mode: --disable-dev-shm-usage, for a container's small /dev/shm).
+        allow_private: for sites that come from outside (the MCP server, recipes): the egress proxy then checks the address
+        every name resolves to, refusing the metadata service always and private addresses unless this is True."""
         self.task, self.run_dir, self.sessions = task, Path(run_dir), sessions
         self.headless, self.channel, self.enforce, self.screenshots = headless, default_channel() if channel == "auto" else channel, enforce, screenshots
         self.state, self.start = state, start or task.start
         self.only = None if only is None else {o.lower().rstrip("/") for o in only}
         self.extra_args = tuple(extra_args)
+        self.allow_private = allow_private
         self.downloads: list[Path] = list(downloads or [])
         self.responses: list[tuple[str, str, int]] = list(responses or [])
         self.blocked: list[str] = []
@@ -151,7 +154,7 @@ class Browser:
         self._pw = sync_playwright().start()
         launch: dict[str, Any] = {"channel": self.channel, "headless": self.headless, "args": [NO_WEBRTC_UDP, NO_QUIC, *self.extra_args]}
         origins = [o for o in self.task.envelope.origins if self._public_ok(o)] if self.enforce else sorted(self.only or [])
-        self.egress = Egress(origins).start() if self.enforce or self.only is not None else None
+        self.egress = Egress(origins, self.allow_private).start() if self.enforce or self.only is not None else None
         if self.egress:  # "<-loopback>": send 127.0.0.1 and localhost through the proxy too (Chromium bypasses them by default)
             launch["proxy"] = {"server": self.egress.server, "bypass": "<-loopback>"}
         self._browser = self._pw.chromium.launch(**launch)
