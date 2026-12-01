@@ -192,6 +192,7 @@ def app(db: str | Path | Store, shots: str | Path, runner: Runner | None = None,
         out = {"version": _version(), "can_start": runner is not None, "agents": agents(), "default_agent": default_agent(),
                "browser": _browser_label(channel), "sites": {k: {"url": v, "label": SITES.get(k, k)} for k, v in sites().items()},
                "sessions": list(SESSIONS), "can_save_sessions": Sessions.key_set(), "can_take_over": runner is not None and can_show_window()}
+        out["redact"] = bool(getattr(getattr(runner, "h", None), "redact", False))
         signer = getattr(getattr(store, "recorder", None), "signer", None)
         out["record_key"] = {"id": signer.id, "public_key": signer.public_b64} if signer else None
         if public is not None:  # the visitor's key, not the server's: no provider is offered from the environment

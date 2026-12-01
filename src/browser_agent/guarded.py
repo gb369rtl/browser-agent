@@ -86,11 +86,12 @@ class GuardedRun:
 
     def __init__(self, task: Task, *, store: Store, work: Path, sessions: Sessions | None = None, run_id: str | None = None,
                  driver: str = "mcp client", source: str = "mcp", headless: bool = True, channel: str | None = "auto",
-                 allow_private: bool = False, max_steps: int = 60, route: list[str] | None = None):
+                 allow_private: bool = False, max_steps: int = 60, route: list[str] | None = None, redact: bool = False):
         self.task, self.store, self.work, self.sessions = task, store, Path(work), sessions
         self.run_id = run_id or uuid.uuid4().hex[:12]
         self.driver, self.source = driver, source
         self.headless, self.channel, self.allow_private, self.max_steps = headless, channel, allow_private, max_steps
+        self.redact = redact
         self.route = route or ["no API for this task", "browser, driven step by step by the MCP client"]
         self.n = 0
         self.guard: list[dict[str, Any]] = []
@@ -111,8 +112,10 @@ class GuardedRun:
         self.store.update(self.run_id, route=self.route)
         run_dir = self.work / "runs" / f"{self.run_id}-{self.task.id}"[:96]
         channel = default_channel() if self.channel == "auto" else self.channel
-        self.browser = Browser(self.task, run_dir, self.sessions, headless=self.headless, channel=channel,
-                               allow_private=self.allow_private).__enter__()
+        from .redact import Redactor
+
+        self.browser = Browser(self.task, run_dir, self.sessions, headless=self.headless, channel=channel, allow_private=self.allow_private,
+                               redact=Redactor.for_task(self.task) if self.redact else None).__enter__()
         b = self.browser
         self.view = b.read()
         loading = b.take_blocked()
@@ -124,7 +127,7 @@ class GuardedRun:
         step = Step(0, "open", "none", said, b.url, self.view.text, loading)
         self._page_stop(step)
         if not step.stop:
-            self.seen.append((len(b.responses), self.view.text))
+            self.seen.append((len(b.responses), self.view.real))
         return step
 
     def close(self) -> None:
@@ -232,14 +235,14 @@ class GuardedRun:
         if not self.stop:
             self._page_stop(step, refused)
         if not step.stop:
-            self.seen.append((len(b.responses), self.view.text))
+            self.seen.append((len(b.responses), self.view.real))
         return step
 
     def _page_stop(self, step: Step, refused: list[str] | None = None) -> None:
         """After the page changed: a login, a bot check, a payment form or a site off the list stops the run."""
         b = self.browser
         assert b is not None and self.view is not None
-        stop = stop_for(self.view.text, b.url, self.task.envelope, self.view.refs)
+        stop = stop_for(self.view.real, b.url, self.task.envelope, self.view.refs)
         if stop.verdict != "handoff":
             return
         if stop.kind == "outside" and refused:
@@ -310,7 +313,7 @@ class GuardedRun:
         step = Step(self.n, "resume", "none", f"Resumed: {said}. The task goes on from {b.url}.", b.url, self.view.text, refused)
         self._page_stop(step, refused)
         if not step.stop:
-            self.seen.append((len(b.responses), self.view.text))
+            self.seen.append((len(b.responses), self.view.real))
         return step
 
     # ---- the end ------------------------------------------------------------------------------------------------------

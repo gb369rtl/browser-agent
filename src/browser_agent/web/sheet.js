@@ -60,6 +60,7 @@
 
   // ---- words ---------------------------------------------------------------------------------------
   const STAND_IN = /^(scripted:)?rules/;
+  const LOCAL = /^local:/;  // a model run on the person's own server: tokens, but no API bill
   function agentName(spec) {
     if (!spec) return "unknown";
     if (R?.models?.[spec]) return R.models[spec];
@@ -68,6 +69,7 @@
     const key = String(spec).replace(/^scripted:/, "");
     const a = (S.config?.agents || []).find((x) => x.id === key);
     if (a) return a.label;
+    if (LOCAL.test(spec)) return `${spec.slice(6)} (local model, no API cost)`;
     return STAND_IN.test(spec) ? "Rule-based stand-in" : spec;
   }
   function word(r) {
@@ -107,6 +109,7 @@
     $("cfg-agent").textContent = !c.can_start ? "none: read-only, nothing is started" :
       P() ? "Claude with your own key (Haiku 5.5 unless you choose), or the stand-in without one" :
       def === "rules" ? "rule-based stand-in (no API key in the environment)" : agentName(def);
+    if (c.redact && c.can_start) $("cfg-agent").textContent += "; emails, phone, card and ID numbers on pages are hidden from it";
     $("cfg-browser").textContent = c.browser;
     $("cfg-sites").textContent = P() ? "the three demo sites only, inside this server" :
       Object.entries(c.sites).filter(([k]) => k !== "outside").map(([k, v]) => `${k} ${host(v.url).replace("127.0.0.1", "")}`).join(" · ") || "not running (read-only)";
@@ -453,7 +456,7 @@
       (P() && !stand ? `<div><dt>Steps · spend on your key</dt><dd class="mono">${esc(r.steps ?? S.data.steps.length)} · ` +
         `${r.tokens_in == null ? "nothing yet" : `${Number(r.tokens_in).toLocaleString()} tokens in, ${Number(r.tokens_out || 0).toLocaleString()} out, ${usd(r.cost_usd)}`}` +
         `${r.cap_usd != null ? ` <span class="sub">of a ${usd(r.cap_usd, 2)} cap</span>` : ""}</dd></div>` :
-      `<div><dt>Steps · cost</dt><dd class="mono">${esc(r.steps ?? S.data.steps.length)} · ${stand ? "none" : r.cost_usd == null ? (S.data.live ? "counted at the end" : "unknown") : "$" + Number(r.cost_usd).toFixed(4)}</dd></div>`) +
+      `<div><dt>Steps · cost</dt><dd class="mono">${esc(r.steps ?? S.data.steps.length)} · ${stand ? "none" : LOCAL.test(r.model || "") ? "local model, no API cost" : r.cost_usd == null ? (S.data.live ? "counted at the end" : "unknown") : "$" + Number(r.cost_usd).toFixed(4)}</dd></div>`) +
       (route.length ? `<div class="route" aria-label="Route">${route.map((s, i) => `<span class="${i === route.length - 1 ? "on" : ""}">${esc(s)}</span>`).join("")}</div>` : "");
   }
   function renderStatus() {

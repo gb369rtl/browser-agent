@@ -174,6 +174,7 @@ class Config:
     idle: float = IDLE
     max_steps: int = MAX_STEPS
     approvals: str = "ask"  # ask: a person approves the exact request of every change; envelope: the task's buttons go without asking
+    redact: bool = False  # personal values on a page that the task does not name are replaced before the client's model sees them
 
 
 class Open:
@@ -429,7 +430,7 @@ def build_server(config: Config) -> MCPServer:
                                f"({', '.join(state.tasks)}).")
             run = GuardedRun(task, store=state.store, work=config.data, sessions=state.sessions, driver=_client_name(ctx),
                              headless=config.headless, channel=config.channel, allow_private=config.allow_private,
-                             max_steps=config.max_steps)
+                             max_steps=config.max_steps, redact=config.redact)
             o = Open(run)
             try:
                 step = await o.call(run.open)
@@ -564,7 +565,7 @@ def build_server(config: Config) -> MCPServer:
             if len(state.tasks) >= config.max_tasks:
                 return refused(f"{len(state.tasks)} tasks are open, the most this server runs at once. Finish one first.")
             run = GuardedRun(task, store=state.store, work=config.data, sessions=state.sessions, driver="recipe (no model)", source="recipe",
-                             headless=config.headless, channel=config.channel, allow_private=config.allow_private,
+                             headless=config.headless, channel=config.channel, allow_private=config.allow_private, redact=config.redact,
                              route=[f"recipe '{recipe['name']}', saved from run {recipe.get('from_run')}", "browser, replayed with no model"])
             o = Open(run)
             try:
@@ -629,6 +630,9 @@ def config_from(argv: list[str] | None = None) -> Config:
     p.add_argument("--approvals", choices=["ask", "envelope"], default=os.environ.get("BROWSER_AGENT_APPROVALS", "ask") or "ask",
                    help="ask (default): the person approves the exact request of every change; envelope: the task's buttons go without "
                         "asking (for a client that cannot ask)")
+    p.add_argument("--redact", action="store_true", default=os.environ.get("BROWSER_AGENT_REDACT", "") in ("1", "true", "yes"),
+                   help="replace personal values on a page that the task does not name (emails, phone, card and ID numbers, IBANs) with "
+                        "placeholders before your tool's model sees the page")
     p.add_argument("--show", action="store_true", help="show the browser window")
     p.add_argument("--channel", default="auto", help="'auto' (Chrome if installed, else Playwright's Chromium), 'chromium' or 'chrome'")
     args = p.parse_args(argv)
@@ -641,7 +645,8 @@ def config_from(argv: list[str] | None = None) -> Config:
                 p.error(f"--sites {s}: {why}")
             sites.append(origin_of(s))
     return Config(data=(args.data or user_data()).expanduser(), sites=sites, any_site=any_site, allow_private=args.allow_private,
-                  headless=not args.show, channel=None if args.channel == "chromium" else args.channel, approvals=args.approvals)
+                  headless=not args.show, channel=None if args.channel == "chromium" else args.channel, approvals=args.approvals,
+                  redact=args.redact)
 
 
 def main(argv: list[str] | None = None) -> int:

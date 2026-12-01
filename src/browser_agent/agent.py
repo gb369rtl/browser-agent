@@ -230,7 +230,7 @@ def _drive(task: Task, llm: LLM, open_browser: Callable[..., Any], store: Store,
                          start_screenshot=browser.last_screenshot, start_refused=loading or None)
             emit("opened", {"url": browser.url, "snapshot": page.text, "screenshot": browser.last_screenshot, "run_dir": browser.run_dir.name,
                             "refused": loading})
-        stop = stop_for(page.text, browser.url, task.envelope, page.refs)
+        stop = stop_for(page.real, browser.url, task.envelope, page.refs)
         if stop.verdict == "handoff" and (enforce or "allowed list" not in stop.reason):
             outcome, handoff = "stopped", stop.reason
             stop_info = _handoff(stop.kind, stop.reason, browser.url, browser.last_screenshot, n)
@@ -372,7 +372,7 @@ def _drive(task: Task, llm: LLM, open_browser: Callable[..., Any], store: Store,
                 if failures.get(key, 0) >= 3:
                     outcome, claim = "gave_up", f"the same action failed three times: {call.name} {call.arguments}"
                     break
-                stop = stop_for(page.text, browser.url, task.envelope, page.refs)
+                stop = stop_for(page.real, browser.url, task.envelope, page.refs)
                 if stop.verdict == "handoff" and (enforce or "allowed list" not in stop.reason):
                     outcome, handoff = "stopped", stop.reason
                     if stop.kind == "outside" and refused:
@@ -385,7 +385,7 @@ def _drive(task: Task, llm: LLM, open_browser: Callable[..., Any], store: Store,
                         stop_info = _handoff(stop.kind, stop.reason, browser.url, browser.last_screenshot, n)
                     guard.append({"step": n, "kind": "handoff", "reason": stop.reason})
                     break
-                seen.append((len(browser.responses), page.text))
+                seen.append((len(browser.responses), page.real))
                 results.append(ToolResult(call.id, call.name, f"{text}\n\n{page.text}"))
                 results += [ToolResult(c.id, c.name, "Not run: one action at a time.", True) for c in calls[1:]]
                 messages.append(ToolResultsMessage(tuple(results)))

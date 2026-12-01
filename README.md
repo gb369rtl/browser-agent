@@ -46,7 +46,7 @@ People hand web chores to browser agents: an operations team downloading invoice
 - **Real sites.** Everything runs on three self-hosted demo sites. On live sites, filters and sorting caused [57.7% of Operator's failures](https://arxiv.org/html/2504.01382v4), and pages change. Closing this would take running the 50-task Online-Mind2Web sample with a model, reporting it by difficulty, and adding fixtures for filters, date pickers and shadow DOM.
 - **Logins with two-factor codes.** The agent never signs in itself, so a person has to every time a session expires. It would take credentials the model never sees, with TOTP secrets or pushed codes filled in by code, [as Skyvern does](https://skyvern.com/docs/developers/credentials/handle-2fa).
 - **Live sites and other providers.** Claude Opus 5.5 and Haiku 5.5 have run the task set on the demo sites ([RESULTS](RESULTS.md#real-models-on-the-task-set-2026-11-27)); live sites (the Online-Mind2Web sample), the other providers' models, an injected page that fools a model, and time per task with a model have not been measured.
-- **Page content goes to the model provider.** Personal data on a page is sent to whichever model is in use; nothing is redacted. It would take redacting fields that are not in the task's envelope, or a local model.
+- **Page content goes to the model provider, unless you choose otherwise.** With a hosted provider, the page list goes to it. Two options now narrow that (self-hosted only): `local:<model>` keeps the page on your own server, and `BROWSER_AGENT_REDACT=1` replaces emails, phone, card and ID numbers and IBANs the task does not name. Names, addresses and free text are not recognised, and the hosted version does neither.
 - **Bot walls on real sites.** The browser does not identify itself as an agent, so sites may block it. It would take signed requests ([Web Bot Auth](https://blog.cloudflare.com/perplexity-is-using-stealth-undeclared-crawlers-to-evade-website-no-crawl-directives/)).
 - **A wrong site on the allowed list.** If a person allows a lookalike domain, nothing checks it. It would take a reputation and lookalike check when an envelope is drafted.
 - **Take-over needs a screen.** The window opens on the machine running the console; in a container or on a server, the person has to save a session on another computer. A live view streamed into the console would remove that. On the hosted version a login stop goes on with the demo's prepared session.
@@ -188,6 +188,8 @@ Everything is optional. With no key the agent is the rule-based stand-in, and th
 | `OPENAI_API_KEY` | Offers OpenAI; give the model id in the console or in `LLM_MODEL` |
 | `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) | Offers Google Gemini, the same way |
 | `OPENROUTER_API_KEY` | Offers OpenRouter (`openrouter:<vendor>/<model id>`) |
+| `LOCAL_LLM_BASE_URL`, `LOCAL_LLM_API_KEY` | Your own model server, OpenAI-compatible (`local:<model id>`): Ollama at `http://localhost:11434/v1` unless this says otherwise; the key only if your server wants one. Local model, no API cost. Not in public mode. See [Your own model](#your-own-model-and-redaction) |
+| `BROWSER_AGENT_REDACT` | `1`: emails, phone numbers, card and ID numbers and IBANs on a page that the task does not name are replaced with placeholders before any model sees the page (`serve --redact`, `run --redact`, `browser-agent-mcp --redact`). Not in public mode |
 | `LLM_MODEL` | The default agent as `provider:model`, used when its key is set |
 | `BROWSER_AGENT_DATA` | Where runs, screenshots, downloads and saved sessions are kept (default `./data`; `/data` in the image) |
 | `BROWSER_AGENT_SESSION_KEY` | The key saved sessions are encrypted with. A session is never saved without it; the demo's sessions are test cookies kept in memory and need none. See [Saved sessions](#saved-sessions) |
@@ -199,7 +201,7 @@ Which model does what:
 
 | Role | Default | Other choices |
 |---|---|---|
-| The agent: picks each action | Claude Opus 5.5, `anthropic:claude-opus-5-5`, when `ANTHROPIC_API_KEY` is set; otherwise the rule-based stand-in | `openai:<model id>`, `gemini:<model id>`, `openrouter:<vendor>/<model id>`, chosen in the console, with `LLM_MODEL`, or with `--llm` |
+| The agent: picks each action | Claude Opus 5.5, `anthropic:claude-opus-5-5`, when `ANTHROPIC_API_KEY` is set; otherwise the rule-based stand-in | `openai:<model id>`, `gemini:<model id>`, `openrouter:<vendor>/<model id>`, `local:<model id>` (your own server, no API cost), chosen in the console, with `LLM_MODEL`, or with `--llm` |
 | The checker | Plain code, no model: it tests the evidence by kind | none |
 | The gate and the network guard | Plain code, no model | none |
 
@@ -238,6 +240,20 @@ ssh -L 8050:127.0.0.1:8050 user@host          # then open http://127.0.0.1:8050 
 ssh -L 8050:127.0.0.1:8050 -L 8051:127.0.0.1:8051 -L 8052:127.0.0.1:8052 -L 8053:127.0.0.1:8053 user@host
                                               # the same, plus the demo sites, so "Open the page it stopped on" works
 ```
+
+## Your own model, and redaction
+
+**A model on your own machine.** Any OpenAI-compatible server works as the agent: Ollama, LM Studio, llama.cpp or vLLM, through the `local:` provider of the vendored [agentllm](src/browser_agent/llm/README.md) (commit `244e241`). Nothing is sent to a model provider, and runs say "local model, no API cost" instead of a price:
+
+```sh
+ollama serve                                                   # or LM Studio, llama.cpp, vLLM: anything OpenAI-compatible
+export LOCAL_LLM_BASE_URL=http://localhost:11434/v1            # Ollama's address is the default; set it for any other server
+uv run browser-agent run invoice-november --llm local:qwen3:8b # or LLM_MODEL=local:qwen3:8b for the console's default
+```
+
+The console offers **Local model** in its agent picker (give the model id); before a run starts, it asks the server for its models, and says plainly when there is "No local model server at …" or the model is not there. Small local models get tool calls wrong more often; the envelope matters most there, because a model that makes up references or follows a page's instructions can still only do what the task allows, and the checker still decides. A vision-capable local model (Qwen-VL, Fara-7B) is driven through the same page list: browser-agent sends text, not screenshots, to every model (departure 5), so its vision goes unused. The hosted version never uses a local endpoint: `PUBLIC_MODE=1` removes `LOCAL_LLM_*` and `COMPAT_LLM_*` from its environment.
+
+**Redaction.** A page often shows more than the task needs. With `BROWSER_AGENT_REDACT=1` (or `--redact` on `serve`, `run` and `browser-agent-mcp`), what any model is shown passes through [`redact.py`](src/browser_agent/redact.py) first: emails, phone numbers, payment card numbers (only those with a valid check digit), IBANs (with a valid checksum) and US social security numbers become numbered placeholders (`[email 1]`, `[card number 1]`), the same value keeping its placeholder for the whole run. Values the task names are kept: what it may type, its inputs, and anything in its goal. The stops and the checker read the real page, so a payment form is still a payment form and evidence is tested against what is there; the step log and the signed record keep what the model was shown. It applies to the console's model, a local model and an MCP client's model alike. It does not recognise names, street addresses or free text, and an answer that is itself one of these values cannot be given while it is on.
 
 ## Hosting it publicly
 
@@ -437,7 +453,7 @@ uv run browser-agent replay --record         # after new runs: export the runs r
 The hosted version's tests ([`tests/test_public.py`](tests/test_public.py), [`tests/test_public_page.py`](tests/test_public_page.py)) run against a fake Anthropic server ([`tests/fake_anthropic.py`](tests/fake_anthropic.py)) that answers like Anthropic, including 401, 429, "credit balance too low" and 529, so they cost nothing. A fake key goes through a whole run and is then looked for in every response, log line, file, the run store and the built site.
 
 ```sh
-uv run pytest     # 209 tests, about three minutes; the browser ones run headless Chromium against the demo sites
+uv run pytest     # 216 tests, about three minutes; the browser ones run headless Chromium against the demo sites
 ```
 
 ## Layout
@@ -461,9 +477,10 @@ src/browser_agent/
   netguard.py   which addresses may be reached: never the metadata service, no private network unless allowed
   record.py     the signed, hash-chained run record, and verify
   recipe.py     verified recipes: a run that passed, replayed with no model through guarded.py, checked every time
+  redact.py     personal values on a page replaced with placeholders before a model sees it
 plugins/browser-agent/   the Claude Code plugin (the MCP server and the browse skill); .claude-plugin/marketplace.json lists it
 replay/         replay.yaml (which runs, and the words around them) and data/ (the recording the site is built from)
-  llm/          agentllm, vendored: Anthropic, OpenAI, Gemini, OpenRouter
+  llm/          agentllm, vendored: Anthropic, OpenAI, Gemini, OpenRouter, a local OpenAI-compatible server
 Dockerfile, compose.yaml, .github/workflows/ci.yml, docs/ (screenshots)
 ```
 
@@ -492,3 +509,4 @@ Dockerfile, compose.yaml, .github/workflows/ci.yml, docs/ (screenshots)
 21. **Each run is sealed into a signed record.** The design keeps tasks, steps and evidence in SQLite. A database row can be edited afterwards by whoever holds the file, so each run's record is also sealed when it ends: a hash chain of its entries signed with a local Ed25519 key, with `browser-agent verify` to check it.
 22. **Recorded runs are replayed as recipes after all.** The design turned down recorded click scripts because they fail silently. A recipe replays a run that passed with no model, under the same envelope, stops with a hand-off where the page changed, and the checker tests the evidence after every replay, so it fails loudly. DESIGN.md's decision is revised with the reasoning.
 23. **A change the task allows can wait for a person's yes, on the exact request.** The design's stops are for logins, bot checks and payments; the envelope's buttons went without a person. Approval prompts are clicked through when they come often and say little, so the person is asked only before a change and is shown the request itself, and the network guard lets only that request go. Unlike the login stop, the run keeps its browser open while it waits, because the form's typed values live in that page.
+24. **The model can be your own, and what it sees can be redacted.** The design sends the page list to the model in use. A `local:` provider runs the agent on the person's own model server, and redaction replaces personal values the task does not name before any model sees a page; the stops and the checker still judge the real page. Both are self-hosted only.
