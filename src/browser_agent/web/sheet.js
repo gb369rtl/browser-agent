@@ -533,7 +533,10 @@
       `<figcaption>final frame, at real size in the loupe${reduced.matches ? "" : "; move over it to read"}</figcaption></figure>` : "";
     $("evidence").innerHTML = claim + `<section><h3>The checker</h3><div class="proof"><div><p class="verdict ${ev.passed ? "pass" : "fail"}">${ev.passed ? "PASS" : "FAIL"}</p>` +
       `<p>${esc(ev.detail)}</p>${file}${req}</div>${lens}</div>` +
-      (wrong ? `<p class="caught">Wrong completion caught: the agent said done, the evidence says otherwise.</p>` : "") + `</section>`;
+      (wrong ? `<p class="caught">Wrong completion caught: the agent said done, the evidence says otherwise.</p>` : "") +
+      (d.record ? `<p class="record"><a href="${esc(d.record.url)}" download>Download the signed record</a><span class="sub">: every step, ` +
+        `the gate's decisions, the screenshots' hashes and this verdict, hash-chained and signed (key <span class="mono">${esc(d.record.key_id)}</span>); ` +
+        `<span class="mono">browser-agent verify</span> shows whether anything in it was changed</span></p>` : "") + `</section>`;
     setupLoupe();
   }
   function setupLoupe() {

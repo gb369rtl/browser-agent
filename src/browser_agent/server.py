@@ -33,6 +33,7 @@ import asyncio
 import json
 import logging
 import time
+import zipfile
 from collections.abc import AsyncIterator
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -48,6 +49,7 @@ from pydantic import BaseModel, Field
 from .browser import can_show_window, default_channel
 from . import public as pub
 from .goals import SESSIONS, SITES, build_task, evidence_for, read_goal
+from .record import BUNDLE
 from .runner import STAND_INS, Runner, agent_label, agents, default_agent
 from .sessions import Sessions
 from .store import Store
@@ -185,6 +187,8 @@ def app(db: str | Path | Store, shots: str | Path, runner: Runner | None = None,
         out = {"version": _version(), "can_start": runner is not None, "agents": agents(), "default_agent": default_agent(),
                "browser": _browser_label(channel), "sites": {k: {"url": v, "label": SITES.get(k, k)} for k, v in sites().items()},
                "sessions": list(SESSIONS), "can_save_sessions": Sessions.key_set(), "can_take_over": runner is not None and can_show_window()}
+        signer = getattr(getattr(store, "recorder", None), "signer", None)
+        out["record_key"] = {"id": signer.id, "public_key": signer.public_b64} if signer else None
         if public is not None:  # the visitor's key, not the server's: no provider is offered from the environment
             out |= {"agents": [a for a in agents() if a["kind"] != "model"] +
                     [{"id": "anthropic", "label": "Claude, with your Anthropic key", "kind": "model", "available": True, "key": "your key",
@@ -417,6 +421,7 @@ def app(db: str | Path | Store, shots: str | Path, runner: Runner | None = None,
         data = store.run(run_id) if not isinstance(live, dict) else live
         data["live"] = not isinstance(live, dict) and not live.finished
         data["resumable"] = runner.resumable(run_id) if runner and not data["live"] else None
+        data["record"] = record_info(data) if not data["live"] else None
         if public is not None and data["resumable"]:
             data["resumable"]["can_take_over"] = False  # nobody at this server's screen
         return data
@@ -437,6 +442,35 @@ def app(db: str | Path | Store, shots: str | Path, runner: Runner | None = None,
             if await request.is_disconnected():
                 return
             await asyncio.sleep(0.15)
+
+    def record_path(head: dict[str, Any]) -> Path:
+        folder = head.get("run_dir") or f"{head['id']}-{head.get('task_id', 'task')}"[:96]
+        return shots / folder / BUNDLE
+
+    def record_info(data: dict[str, Any]) -> dict[str, Any] | None:
+        """The run's sealed record, if it has one: where to download it and the key that signed it."""
+        path = record_path(data["run"])
+        if not path.is_file():
+            return None
+        try:
+            with zipfile.ZipFile(path) as z:
+                signed = json.loads(z.read("record.sig"))
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+            return None
+        return {"url": f"api/runs/{data['run']['id']}/record", "key_id": signed.get("key_id"), "bytes": path.stat().st_size}
+
+    @api.get("/api/runs/{run_id}/record")
+    def record(run_id: str, request: Request) -> FileResponse:
+        """The run's signed, hash-chained record (record.py), as a download. `browser-agent verify` checks it."""
+        mine(request, run_id)
+        try:
+            head = store.run(run_id)["run"]
+        except KeyError:
+            raise HTTPException(404, "There is no such run.") from None
+        path = record_path(head)
+        if not path.is_file():
+            raise HTTPException(404, "This run has no sealed record yet: it is sealed when the run ends.")
+        return FileResponse(path, media_type="application/zip", filename=f"browser-agent-run-{run_id}.zip")
 
     def mine_dir(request: Request, run_dir: str) -> None:
         """Public mode: a run's folder is named "<run id>-<task id>"; only the session that owns the run may read it."""
