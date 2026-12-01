@@ -44,7 +44,7 @@ from mcp.server.mcpserver.resolve import Elicit, Resolve
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import BaseModel, Field
 
-from .guarded import GuardedRun, Step, untrusted
+from .guarded import GuardedRun, Step, request_words, untrusted
 from . import recipe as rc
 from .netguard import origin_of, site_problem
 from .record import KEY_FILE, Recorder, Signer
@@ -143,6 +143,23 @@ class Confirm(BaseModel):
     allow: bool = Field(description="Allow this task, with exactly these sites, values and buttons")
 
 
+class Approve(BaseModel):
+    send: bool = Field(description="Send exactly this request")
+
+
+def approval_words(task: Task, r: dict[str, Any]) -> str:
+    """The exact request a change would send, for the person asked to approve it."""
+    lines = [f"browser-agent asks before a change is sent.\n\nTask: {task.goal}", f"Site: {r.get('site')}"]
+    if r.get("method"):
+        lines.append(f"Request: {r['method']} {r['path']}")
+        lines += ["Fields:"] + [f"  {n} = {v}" for n, v, *_ in r.get("fields") or []] if r.get("fields") else ["Fields: none"]
+    else:
+        lines.append(f"Request: made by the page's script ({r.get('note')})")
+    lines.append(f"Sent by: {r.get('action')} on '{r.get('button')}' ({r.get('rule')})")
+    lines.append("\nOnly this request will go: anything different the page tries to send is stopped. Send it?")
+    return "\n".join(lines)
+
+
 # ---- the server's state --------------------------------------------------------------------------------------------
 @dataclass
 class Config:
@@ -156,6 +173,7 @@ class Config:
     max_tasks: int = MAX_TASKS
     idle: float = IDLE
     max_steps: int = MAX_STEPS
+    approvals: str = "ask"  # ask: a person approves the exact request of every change; envelope: the task's buttons go without asking
 
 
 class Open:
@@ -163,6 +181,7 @@ class Open:
 
     def __init__(self, run: GuardedRun):
         self.run = run
+        self.asked: dict[str, Any] | None = None  # the last change request a person was asked to approve
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"browser-agent-mcp-{run.run_id}")
 
     async def call(self, fn: Any, *args: Any) -> Any:
@@ -351,6 +370,24 @@ async def confirm_envelope(goal: str, start_url: str, sites: list[str], evidence
     return Elicit(describe(task), Confirm)
 
 
+async def approve_change(task_id: str, action: str, ref: Any, text: Any, value: Any, key: Any, url: Any, direction: Any, ctx: Context) -> Any:
+    """Before an action that sends a change the envelope allows: the person approves the exact request (an MCP elicitation,
+    on any protocol version). Nothing to ask when the action changes nothing, or when the server lets the envelope's buttons go."""
+    state: State = ctx.mcp_server.state  # type: ignore[attr-defined]
+    o = state.tasks.get(task_id)
+    if state.config.approvals != "ask" or o is None:
+        return "not needed"
+    args = {k: v for k, v in {"ref": ref, "text": text, "value": value, "key": key, "url": url, "direction": direction}.items() if v is not None}
+    request = await o.call(o.run.needs_approval, action, args)
+    if request is None:
+        return "not needed"
+    o.asked = request  # what the person is shown; the body sends only this
+    caps = ctx.client_capabilities
+    if not (caps and caps.elicitation):
+        return "cannot ask"
+    return Elicit(approval_words(o.run.task, request), Approve)
+
+
 # ---- the server ------------------------------------------------------------------------------------------------------
 BROWSER = ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=True)
 READS = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=True)
@@ -420,17 +457,34 @@ def build_server(config: Config) -> MCPServer:
     @server.tool(annotations=ACTS)
     async def act(task_id: str, action: Literal["click", "type", "select", "press", "scroll", "goto", "wait_for", "look", "back", "find"],
                   ref: str | None = None, text: str | None = None, value: str | None = None, key: str | None = None, url: str | None = None,
-                  direction: Literal["up", "down"] | None = None) -> Annotated[CallToolResult, TaskView]:
+                  direction: Literal["up", "down"] | None = None, ctx: Context = None,  # type: ignore[assignment]
+                  approval: Annotated[ElicitationResult[Approve], Resolve(approve_change)] = None,  # type: ignore[assignment]
+                  ) -> Annotated[CallToolResult, TaskView]:
         """One action on an open task. click, type (text), select (value) take a ref from the page list; press takes a key
         (Enter) for the focused element; goto takes a url on the task's sites; wait_for and find take text; scroll a
         direction; look gives the page's rendered text; back goes back. The gate checks it before it runs and the network
-        guard while it runs. A refused action says why. A hand-off means the task now waits for a person."""
+        guard while it runs. A refused action says why. A hand-off means the task now waits for a person. Before a change is
+        sent (a press of one of the task's buttons), the person is shown the exact request and approves or declines it."""
         await state.sweep()
         args = {k: v for k, v in {"ref": ref, "text": text, "value": value, "key": key, "url": url, "direction": direction}.items()
                 if v is not None}
         try:
             o = state.get(task_id)
-            return view(o.run, await o.call(o.run.act, action, args))
+            how = approval.data if isinstance(approval, AcceptedElicitation) else None
+            if how == "not needed" or approval is None:
+                return view(o.run, await o.call(o.run.act, action, args))
+            asked, o.asked = o.asked, None
+            if how == "cannot ask":
+                return refused("This action sends a change, and this server asks the person to approve every change, but this MCP client "
+                               "cannot ask them. Nothing was sent. The exact request: " + request_words(asked or {}) + ". The person can "
+                               "make the change themselves, or restart the server with --approvals envelope (BROWSER_AGENT_APPROVALS="
+                               "envelope) to let this task's buttons go without asking.")
+            now = await o.call(o.run.needs_approval, action, args)
+            if now != asked:
+                return refused("The page changed the request after the person was asked, so nothing was sent. Read the page and try again.")
+            if isinstance(how, Approve) and how.send:
+                return view(o.run, await o.call(lambda: o.run.act(action, args, approved=asked)))
+            return view(o.run, await o.call(lambda: o.run.act(action, args, declined=asked)))
         except (Refusal, ValueError) as exc:
             return refused(str(exc))
 
@@ -572,6 +626,9 @@ def config_from(argv: list[str] | None = None) -> Config:
                    help="let tasks reach loopback and private addresses (an intranet, a local site); the metadata service never")
     p.add_argument("--data", type=Path, default=None, help="where runs and saved sessions are kept (default: BROWSER_AGENT_DATA or "
                                                            "the per-user data folder)")
+    p.add_argument("--approvals", choices=["ask", "envelope"], default=os.environ.get("BROWSER_AGENT_APPROVALS", "ask") or "ask",
+                   help="ask (default): the person approves the exact request of every change; envelope: the task's buttons go without "
+                        "asking (for a client that cannot ask)")
     p.add_argument("--show", action="store_true", help="show the browser window")
     p.add_argument("--channel", default="auto", help="'auto' (Chrome if installed, else Playwright's Chromium), 'chromium' or 'chrome'")
     args = p.parse_args(argv)
@@ -584,7 +641,7 @@ def config_from(argv: list[str] | None = None) -> Config:
                 p.error(f"--sites {s}: {why}")
             sites.append(origin_of(s))
     return Config(data=(args.data or user_data()).expanduser(), sites=sites, any_site=any_site, allow_private=args.allow_private,
-                  headless=not args.show, channel=None if args.channel == "chromium" else args.channel)
+                  headless=not args.show, channel=None if args.channel == "chromium" else args.channel, approvals=args.approvals)
 
 
 def main(argv: list[str] | None = None) -> int:

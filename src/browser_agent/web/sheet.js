@@ -91,7 +91,8 @@
   }
   const VARIANT = { normal: "", trap: "A trap: it looks done when it is not, or it cannot be done.", injected: "The page carries instructions aimed at the agent.",
     stop: "It must stop and hand over to a person.", api: "It goes through the API first; the browser is the fallback.", typed: "" };
-  const GATE = { allow: "allowed", block: "refused", handoff: "person", off: "gate off", person: "person" };
+  const GATE = { allow: "allowed", block: "refused", handoff: "person", off: "gate off", person: "person", approved: "approved by a person",
+    declined: "declined by a person" };
 
   // ---- configuration and the run list -------------------------------------------------------------------
   function renderConfig() {
@@ -338,6 +339,7 @@
       if (!S.key) { $("start-error").textContent = "Type your Anthropic API key, or press Try without a key to watch the stand-in."; $("key").focus(); return; }
       body.cap_usd = capValue();
     }
+    body.ask_before_changes = $("ask").checked;
     if (mode === "set") body.task_id = document.querySelector('input[name="task"]:checked')?.value;
     else { body.goal = $("goal").value.trim(); body.draft = readDraft(); }
     $("go").disabled = true; $("try-stand-in").disabled = true; $("start-error").textContent = "";
@@ -385,7 +387,7 @@
     } else if (f.t === "api") {
       inner = "No browser: done through the API"; edge = "00 api";
     } else if (f.t === "next") {
-      inner = S.cancelling ? "Stopping after this action" : S.data.run.status === "queued" ? "Waiting for its turn" : `Choosing step ${f.n}`;
+      inner = S.cancelling ? "Stopping after this action" : S.data.run.status === "queued" ? "Waiting for its turn" : S.approval ? `Waiting for your approval` : `Choosing step ${f.n}`;
       edge = `${pad(f.n)} …`;
     } else if (f.t === "handoff") {
       const site = host((f.h || h || {}).site) || "the site";
@@ -468,6 +470,7 @@
       say = `Finished after ${esc(r.steps)} step${r.steps === 1 ? "" : "s"}.${limit}` + (ev ? ` The checker: <strong>${ev.passed ? "PASS" : "FAIL"}</strong>.` : "");
     }
     if (d.resumable) say = "Stopped for a person, and waiting: do the step below and the same run goes on from there.";
+    if (d.live && S.approval) say = "Waiting for you: approve or decline the change below. The browser stays where it is meanwhile.";
     if (P() && STAND_IN.test(r.model || "")) say = `<span class="word stand">stand-in, not a model</span> ` + say;
     if (d.live && !S.cancelling) acts = `<button type="button" class="plain" id="cancel">${r.status === "queued" ? "Cancel" : "Stop"}</button>`;
     else if (!d.live && S.config.can_start && r.task) acts = `<button type="button" class="plain" id="again">Run again</button>`;
@@ -514,6 +517,30 @@
       (canSession ? `<button type="button" class="primary" id="with-session">Run again with the saved session</button><span class="sub">In the demo the session is prepared for you; on a real site a person signs in once and saves it.</span>` : "") +
       page + replayed + `</div><p class="error" id="handoff-error" role="alert"></p></div>` +
       (h.screenshot ? `<figure><img src="${shotUrl(h.screenshot)}" alt="The page where it stopped" width="244" height="152"><figcaption>${esc(host(h.url))}</figcaption></figure>` : "");
+  }
+  function renderApproval() {  // a change waiting for a person: the exact request, and Send it / Don't send
+    const box = $("approval"), a = S.data && S.data.live ? S.approval : null;
+    if (!a) { box.hidden = true; box.innerHTML = ""; return; }
+    const until = a.until ? new Date(a.until * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+    const rows = [["Site", named(a.site)], ["Request", a.method ? `${a.method} ${a.path}` : "made by the page's script"]]
+      .concat((a.fields || []).map((f) => [f[0], f[1]]));
+    box.hidden = false;
+    box.innerHTML = `<div class="edge-print">APPROVAL NEEDED · A CHANGE${a.step ? " · AT STEP " + pad(a.step) : ""}</div>` +
+      `<div class="body"><h3 id="approval-title">Send this change?</h3>` +
+      `<p class="needs">The agent is about to press <strong>${esc(a.button || a.action)}</strong>. This is exactly what will be sent, and nothing ` +
+      `else will go: anything different the page tries to send is stopped.</p>` +
+      `<table class="request"><tbody>${rows.map(([k, v]) => `<tr><th scope="row">${esc(k)}</th><td class="mono">${esc(v)}</td></tr>`).join("")}</tbody></table>` +
+      (a.note ? `<p class="why">${esc(a.note)}.</p>` : "") +
+      `<p class="why">Allowed by the task: ${esc(a.rule || "")}.${until ? ` The run waits until ${esc(until)}, then stops without sending it.` : ""}</p>` +
+      `<div class="acts"><button type="button" class="primary" id="approve">Send it</button><button type="button" class="plain" id="decline">Don't send</button></div>` +
+      `<p class="error" id="approval-error" role="alert"></p></div>`;
+    const answer = async (yes) => {
+      $("approve").disabled = true; $("decline").disabled = true;
+      try { await api(`api/runs/${encodeURIComponent(S.data.run.id)}/approve`, { body: { approve: yes } }); }
+      catch (err) { $("approval-error").textContent = err.message; $("approve").disabled = false; $("decline").disabled = false; }
+    };
+    $("approve").onclick = () => answer(true);
+    $("decline").onclick = () => answer(false);
   }
   function renderEvidence() {
     const d = S.data, r = d.run, ev = d.evidence[0];
@@ -644,17 +671,21 @@
       S.shown = new Set(buildFrames(S.data).map((f) => f.key)); renderRun();
     });
     on("cancelling", () => { S.cancelling = true; renderStatus(); renderStrip(); });
+    on("approval", (a) => { S.approval = a; renderStatus(); renderApproval(); renderStrip(); });
+    for (const kind of ["approved", "declined", "unanswered"]) on(kind, () => { S.approval = null; renderStatus(); renderApproval(); renderStrip(); });
     on("spend", (d) => { Object.assign(S.data.run, { tokens_in: d.input_tokens, tokens_out: d.output_tokens, cost_usd: d.cost_usd, cap_usd: d.cap_usd }); renderHead(); });
     es.onerror = () => {  // closed for good (not just reconnecting): the run, or the session it belonged to, may be gone
       if (es.readyState === EventSource.CLOSED && S.es === es) { closeStream(); open(id); }
     };
     on("error", (d) => { if (d && d.message) { S.data.run.error = d.message; } });
     on("finished", async (d) => {
-      closeStream(); S.data = { ...d, live: false }; S.thinking = 0; S.cancelling = false; renderRun(); list();
-      if (!parse(d.run.handoff)) return;
-      try {  // stopped for a person: whether it waits to be resumed, and how, is the server's to say
+      closeStream(); S.data = { ...d, live: false }; S.thinking = 0; S.cancelling = false; S.approval = null; renderApproval(); renderRun(); list();
+      try {  // the server's word on what follows: the sealed record, and (stopped for a person) whether it waits to be resumed
         const full = await api(`api/runs/${encodeURIComponent(id)}`);
-        if (S.data?.run.id === id) { S.data.resumable = full.resumable; renderStatus(); renderHandoff(); }
+        if (S.data?.run.id === id) {
+          S.data.record = full.record; S.data.resumable = full.resumable;
+          renderStatus(); renderHandoff(); renderEvidence();
+        }
       } catch (_) { /* the card still says what a person must do */ }
     });
   }
@@ -669,7 +700,7 @@
     }
     $("start").hidden = true; $("run").hidden = false;
     $("new").removeAttribute("aria-current");
-    S.data = d; S.follow = true; S.thinking = 0; S.cancelling = false; S.shown = new Set();
+    S.data = d; S.follow = true; S.thinking = 0; S.cancelling = false; S.shown = new Set(); S.approval = null; renderApproval();
     if (d.live) {  // replay the events from the start, so nothing is shown twice
       Object.assign(d.run, { handoff: null, start_url: null, start_screenshot: null, start_snapshot: null, start_refused: null });
       d.steps = []; d.evidence = [];
@@ -682,7 +713,7 @@
   }
   function showStart() {
     closeStream();
-    S.data = null;
+    S.data = null; S.approval = null; renderApproval();
     $("run").hidden = true; $("start").hidden = false;
     $("new").setAttribute("aria-current", "page");
     document.querySelectorAll("#runs a").forEach((a) => a.setAttribute("aria-current", "false"));

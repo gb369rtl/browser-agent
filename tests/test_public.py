@@ -160,6 +160,26 @@ def test_a_visitor_downloads_their_runs_signed_record_and_nobody_else_can(world,
         assert a.get(record["url"]).status_code == 404 and files_under(tmp_path / "runs") == []
 
 
+def test_a_visitor_approves_the_exact_change_and_nobody_else_can(world, tmp_path):
+    import time as clock
+
+    with hosted(world, tmp_path) as (api, state, seen):
+        a = visitor(api, seen)
+        run_id = start(a, task_id="address-change", agent="rules", ask_before_changes=True)
+        for _ in range(200):
+            approval = a.get(f"/api/runs/{run_id}").json()["approval"]
+            if approval:
+                break
+            clock.sleep(0.1)
+        assert approval["method"] == "POST" and approval["path"] == "/address" and ["city", "Leeds", False] in approval["fields"]
+        assert approval["until"] - approval["since"] == 120  # the hosted run waits two minutes at most
+        b = visitor(api, seen, "198.51.100.4")
+        assert b.post(f"/api/runs/{run_id}/approve", json={"approve": True}).status_code == 404
+        assert a.post(f"/api/runs/{run_id}/approve", json={"approve": True}).json()["approved"] is True
+        final = follow(a, run_id)[-1][1]
+        assert final["run"]["status"] == "complete" and any(s["gate"] == "approved" for s in final["steps"])
+
+
 # ---- the visitor's key ----------------------------------------------------------------------------------------------
 def test_the_key_goes_to_anthropic_only_and_is_written_nowhere(world, tmp_path, caplog, capfd):
     caplog.set_level(logging.DEBUG)
