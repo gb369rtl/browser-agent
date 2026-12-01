@@ -18,6 +18,7 @@ import httpx
 
 from .agent import Resume, RunResult, run_task
 from .browser import Browser, demo_sessions, remove_plaintext_demo_sessions
+from .redact import Redactor
 from .router import AccountAddressAdapter
 from .sessions import Sessions
 from .sites import account
@@ -37,10 +38,11 @@ def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
 
 class Harness:
     def __init__(self, sites: dict, work: Path, store: Store, headless: bool = True, channel: str | None = "auto",
-                 effort: str | None = None, budget_tokens: int | None = None, public: bool = False):
+                 effort: str | None = None, budget_tokens: int | None = None, public: bool = False, redact: bool = False):
         """effort and budget_tokens go to every run: the model's effort level, and the tokens one run may use.
         public: the hosted version (public.py): the browser may reach the demo sites and nothing else, whatever a task says."""
         self.sites, self.work, self.store = sites, work, store
+        self.redact = redact and not public  # self-hosted only: personal values on a page are hidden from the model (redact.py)
         self.effort, self.budget_tokens = effort, budget_tokens
         self.public = public
         self.only = sorted({v.rstrip("/") for k, v in sites.items() if isinstance(v, str)}) if public else None
@@ -60,7 +62,8 @@ class Harness:
             # a run that goes on after a hand-off keeps its folder and numbers its screenshots on from the last.
             return Browser(task, self.work / "runs" / f"{run_id}-{task.id}"[:96], self.sessions, headless=self.headless,
                            channel=self.channel, enforce=enforce, only=self.only,
-                           extra_args=("--disable-dev-shm-usage",) if self.public else (), **resuming)
+                           extra_args=("--disable-dev-shm-usage",) if self.public else (),
+                           redact=Redactor.for_task(task) if self.redact else None, **resuming)
         return open_browser
 
     def adapters(self) -> dict:

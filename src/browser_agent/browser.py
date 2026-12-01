@@ -93,6 +93,12 @@ class PageView:
     hash: str
     url: str
     focused: str | None = None  # the reference of the element with keyboard focus: what `press` acts on
+    raw: str = ""  # the list before redaction (redact.py), for the code that judges the page: the stops and the checker
+
+    @property
+    def real(self) -> str:
+        """The page as it is, for code: the stops and the checker see what is there, whatever the model was shown."""
+        return self.raw or self.text
 
 
 def render(snapshot: dict[str, Any]) -> tuple[str, dict[str, dict[str, Any]]]:
@@ -154,19 +160,23 @@ class Browser:
     def __init__(self, task: Task, run_dir: Path, sessions: Sessions | None = None, *, headless: bool = True, channel: str | None = "auto",
                  enforce: bool = True, screenshots: bool = True, state: dict[str, Any] | None = None, start: str | None = None,
                  shots: int = 0, downloads: list[Path] | None = None, responses: list[tuple[str, str, int]] | None = None,
-                 only: list[str] | None = None, extra_args: tuple[str, ...] = (), allow_private: bool | None = None):
+                 only: list[str] | None = None, extra_args: tuple[str, ...] = (), allow_private: bool | None = None,
+                 redact: Any = None):
         """state, start, shots, downloads and responses are for a run that goes on after a hand-off: the person's cookies and
         storage instead of the task's session, the page to go on from, and what the run had before it stopped.
         only: the origins anything may be loaded from at all (public mode: the demo sites), on top of the envelope.
         extra_args: more Chromium switches (public mode: --disable-dev-shm-usage, for a container's small /dev/shm).
         allow_private: for sites that come from outside (the MCP server, recipes): the egress proxy then checks the address
-        every name resolves to, refusing the metadata service always and private addresses unless this is True."""
+        every name resolves to, refusing the metadata service always and private addresses unless this is True.
+        redact: a redact.Redactor: personal values outside the task are replaced in what the model is shown (the page list
+        and look's text); the checker still reads the real page."""
         self.task, self.run_dir, self.sessions = task, Path(run_dir), sessions
         self.headless, self.channel, self.enforce, self.screenshots = headless, default_channel() if channel == "auto" else channel, enforce, screenshots
         self.state, self.start = state, start or task.start
         self.only = None if only is None else {o.lower().rstrip("/") for o in only}
         self.extra_args = tuple(extra_args)
         self.allow_private = allow_private
+        self.redact = redact
         self.downloads: list[Path] = list(downloads or [])
         self.responses: list[tuple[str, str, int]] = list(responses or [])
         self.blocked: list[str] = []
@@ -327,6 +337,9 @@ class Browser:
             pass
         snap = self.page.evaluate(READER, 300)
         text, refs = render(snap)
+        raw = text
+        if self.redact is not None:
+            text = self.redact(text)
         if self.screenshots:
             self.shots += 1
             name = f"step-{self.shots:02d}.png"
@@ -335,7 +348,8 @@ class Browser:
                 self.last_screenshot = f"{self.run_dir.name}/{name}"
             except Exception:
                 self.last_screenshot = None
-        self.view = PageView(text, refs, hashlib.sha256(text.encode()).hexdigest()[:16], self.page.url, snap.get("focused"))
+        self.view = PageView(text, refs, hashlib.sha256(text.encode()).hexdigest()[:16], self.page.url, snap.get("focused"),
+                             raw if raw != text else "")
         return self.view
 
     def page_text(self) -> str:
@@ -403,7 +417,8 @@ class Browser:
                 self.shots += 1
                 name = f"look-{self.shots:02d}.png"
                 page.screenshot(path=str(self.run_dir / name), full_page=True)
-                visible = re.sub(r"\s+", " ", self.page_text())[:3000]
+                visible = re.sub(r"\s+", " ", self.page_text())
+                visible = (self.redact(visible) if self.redact is not None else visible)[:3000]
                 return (f"Screenshot saved as {name} for the person reviewing the run. This model is given text only; "
                         f"the page's rendered text is: {visible}")
             if action == "back":
