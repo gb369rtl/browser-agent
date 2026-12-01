@@ -62,9 +62,36 @@ to its owner only ([`tests/test_public.py`](../tests/test_public.py)).
 **Still open.** The key is local, so the record proves the bundle has not changed since this machine's key signed it,
 not that the machine was honest when it signed. An outside timestamp or transparency log would add that; it is not built.
 
+### 3. Repeat a task that worked without paying a model again, and know when the replay broke
+
+**The gap.** Asks to rerun without the model: browser-use [#763](https://github.com/browser-use/browser-use/issues/763)
+("a dynamic caching system that runs the first time and then subsequent run partially faster by not making an llm call",
+11 reactions) and [#943](https://github.com/browser-use/browser-use/issues/943) (10); Playwright MCP
+[#123](https://github.com/microsoft/playwright-mcp/issues/123) (16); "[Every click cost a full model
+turn](https://news.ycombinator.com/item?id=49838013)". The offers have catches: Stagehand's cache "has no effect" with a local
+browser ([docs](https://docs.stagehand.dev/v4/best-practices/caching)) and falls back to full inference; Skyvern's
+`ai_fallback` re-runs the agent ([docs](https://skyvern.com/docs/developers/features/code-caching)); workflow-use calls
+itself "[very early development](https://github.com/browser-use/workflow-use)". Replays "can silently run a stale plan"
+([AgentPatterns](https://agentpatterns.ai/tool-engineering/one-shot-record-deterministic-replay/)), and asserting the
+outcome is asked for separately ([browser-use #3709](https://github.com/browser-use/browser-use/issues/3709)).
+
+**What browser-agent does now.** A run the checker passed is saved as a signed recipe (CLI or MCP) and replayed with no
+model, through the same gate, network guard and stops. Each step finds its element again by role, name and place; a changed
+page stops the replay with a hand-off naming the step; and the checker tests the evidence after every replay. DESIGN.md's
+"turned down recorded click scripts" decision is revised with the reason.
+
+**Proof.** [`tests/test_recipe.py`](../tests/test_recipe.py): a replay passes; the same replay against a site whose Save now
+only previews goes through every step and is called a wrong completion; with the button renamed it stops with a drift
+hand-off and presses nothing; an edited recipe, or one signed on another machine, is refused; a stand-in run on the demo
+portal becomes a recipe and drifts when the month's invoices move. [`tests/test_mcp.py`](../tests/test_mcp.py): save and
+replay from the MCP server.
+
+**Still open.** No "replay decay" over time is measured (how often recipes break on real sites per month). A recipe repeats
+the recorded values; it takes no parameters (another month, another invoice) yet. The console has no button for recipes;
+they are the command line's and the MCP server's.
+
 ## Not closed yet
 
-- Verified recipes: record once, replay with no model, checked every time.
 - Exact approvals inside a run.
 - Your own model endpoint, and redaction of page values outside the envelope.
 - Schedules that notify a person at a stop.

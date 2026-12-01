@@ -139,6 +139,14 @@ Page: Invoices - Supplier Portal
 - **A fresh profile for each task.** No cookies or sessions leak from one task to another.
 - **No password in the model's context.** Sessions are prepared outside and loaded as a file.
 - **I turned down recorded click scripts.** They are cheap until the page changes, and then they fail silently.
+- **Revised on 2026-12-01: a run that passed can be replayed as a recipe, because the checker now runs after every replay.**
+  The objection above was to the *silent* failure, not to replaying. A recipe keeps each step's element by its role, name and
+  place on the page, and replays under the task's own envelope and network guard with no model. Two things make it fail
+  loudly. Before each step it must find the same element in the same place; if the page has changed, the replay stops and
+  hands over to a person, saying where, instead of guessing. After the last step the checker tests the evidence, as it does
+  after a model's run; so a replay that went through every step but changed nothing (a button that now only previews) is a
+  wrong completion, not a success. A script that fails silently is still turned down; a replay that is checked every time
+  is not. Repair stays with a person: a changed page means running the task once more and saving that run.
 
 ## Where it stops and asks a person
 - A login page it has no session for
@@ -184,7 +192,7 @@ Page: Invoices - Supplier Portal
 
 ## After the first version
 - More API adapters, so the browser is needed less often
-- Reusing the path from a past success as a hint, never as a script
+- Reusing the path from a past success: first as a hint; since 2026-12-01 as a recipe replayed with no model, held to the same envelope and checked by the checker every time (see the decision above)
 
 ## Reading behind this design
 - [Playwright MCP snapshots](https://playwright.dev/mcp/snapshots): reading a page as an accessibility tree with references
