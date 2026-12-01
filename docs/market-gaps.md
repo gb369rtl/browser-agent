@@ -90,8 +90,32 @@ replay from the MCP server.
 the recorded values; it takes no parameters (another month, another invoice) yet. The console has no button for recipes;
 they are the command line's and the MCP server's.
 
+### 4. Approvals that say exactly what will be sent
+
+**The gap.** "[Users approve 97% of permission prompts in Claude Code](https://claude.com/blog/auto-mode-default-in-claude-code)",
+and human review "caught just 13.6% of dangerous commands" (Anthropic). The browser assistants ask per site or per action:
+Claude in Chrome per action or per site ([Help](https://support.claude.com/en/articles/12902446-claude-in-chrome-permissions-guide)),
+the ChatGPT extension per site ([docs](https://learn.chatgpt.com/docs/chrome-extension)), Gemini before tasks, forms and
+purchases ([Help](https://support.google.com/chrome/answer/16821166)); none was found that shows the data about to be
+submitted. Approval friction is its own complaint ([chrome-devtools-mcp #825](https://github.com/ChromeDevTools/chrome-devtools-mcp/issues/825),
+34 reactions), and eBay requires "[human review](https://www.theregister.com/2026/01/22/ebay_updates_legalese_to_ban/)" of orders.
+
+**What browser-agent does now.** It asks only before a change the envelope allows, and shows the exact request: site,
+method, path and every field, with passwords, card fields, one-time codes and hidden tokens masked in the page. The network
+guard lets only that request go, once; a page that changes it after approval is stopped. In the console and the hosted
+version the same run waits with its browser open and goes on; over MCP it is an elicitation. Payments and irreversible
+actions still always hand off.
+
+**Proof.** [`tests/test_approvals.py`](../tests/test_approvals.py): the request with secrets masked and only it sent; a
+script that changes a field after approval stopped with nothing sent; a decline sending nothing; the console run approved
+and declined (the address saved or not); the MCP elicitation, decline, a client that cannot ask, and `--approvals envelope`.
+[`tests/test_public.py`](../tests/test_public.py): a hosted visitor approves their own run's change and nobody else can.
+
+**Still open.** Approval from a phone by a one-time link (for a run started elsewhere) is not built; the person answers in
+the console or their MCP client. A JSON request made by a page's script is approved by site only, since its body is not
+known in advance.
+
 ## Not closed yet
 
-- Exact approvals inside a run.
 - Your own model endpoint, and redaction of page values outside the envelope.
 - Schedules that notify a person at a stop.
