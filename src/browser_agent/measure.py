@@ -48,6 +48,11 @@ class Harness:
         self.sessions = Sessions(work / "sessions", demo=demo_sessions(sites))  # saved ones encrypted on disk, the demo's in memory
         self.headless, self.channel = headless, channel
         self.client = httpx.Client(timeout=5)
+        from .record import KEY_FILE, Recorder, Signer
+
+        # Every run ends with its signed record (record.py). The hosted version signs with a key held in memory only.
+        self.signer = Signer.ephemeral() if public else Signer.load_or_create(work / KEY_FILE)
+        store.recorder = Recorder(store, work / "runs", self.signer)
 
     def opener(self, enforce: bool = True) -> Callable:
         def open_browser(task, run_id, **resuming):

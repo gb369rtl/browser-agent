@@ -405,3 +405,5 @@ def _finish(store: Store, r: RunResult, task: Task) -> None:
     store.update(r.run_id, route=r.route, status=r.status, steps=r.steps, cost_usd=r.cost_usd, ended=time.time(), outcome=r.outcome,
                  claim=r.claim or r.handoff or "", handoff=r.stop, tokens_in=r.tokens[0], tokens_out=r.tokens[1])
     store.evidence(r.run_id, r.verdict.passed, r.verdict.detail, {**r.verdict.found, "answer": r.answer, "guard": r.guard_events})
+    if store.recorder is not None:  # seal the signed, hash-chained record of the run (record.py)
+        store.recorder(r.run_id)

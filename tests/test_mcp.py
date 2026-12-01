@@ -124,6 +124,9 @@ def test_a_download_end_to_end_with_the_checkers_verdict(make, sites):
     assert v["passed"] and v["status"] == "complete" and "INV-2302.pdf" in v["detail"], v
     assert Path(v["downloads"][0]).read_bytes().startswith(b"%PDF-")
     assert text(done).startswith("COMPLETE")
+    from browser_agent.record import local_public_keys, verify
+
+    assert v["record"] and verify(Path(v["record"]), known=local_public_keys(server.state.config.data)).code == 0  # sealed, signed
     run = server.state.store.run(task_id)
     assert run["run"]["source"] == "mcp" and run["run"]["status"] == "complete"
     assert [s["action"] for s in run["steps"]] == ["click", "done"]  # a contact sheet like any console run

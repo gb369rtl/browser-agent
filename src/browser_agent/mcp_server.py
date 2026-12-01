@@ -46,6 +46,7 @@ from pydantic import BaseModel, Field
 
 from .guarded import GuardedRun, Step, untrusted
 from .netguard import origin_of, site_problem
+from .record import KEY_FILE, Recorder, Signer
 from .sessions import NAME as SESSION_NAME, Sessions
 from .store import Store
 from .tasks import Envelope, Evidence, Task
@@ -132,7 +133,7 @@ class Verdict(BaseModel):
     steps: int
     downloads: list[str] = Field(default_factory=list, description="where the downloaded files are on this machine")
     stop: HandOff | None = None
-    record: str = Field(description="where the run is kept, for `browser-agent view`")
+    record: str | None = Field(description="the run's signed, hash-chained record (check it with `browser-agent verify`)")
 
 
 class Confirm(BaseModel):
@@ -175,6 +176,7 @@ class State:
     def __init__(self, config: Config):
         self.config = config
         self.store = Store(config.data / "runs.db")
+        self.store.recorder = Recorder(self.store, config.data / "runs", Signer.load_or_create(config.data / KEY_FILE))
         self.sessions = config.sessions if config.sessions is not None else Sessions(config.data / "sessions")
         self.tasks: dict[str, Open] = {}
         self.lock = asyncio.Lock()
@@ -465,16 +467,23 @@ def build_server(config: Config) -> MCPServer:
             return refused(_explain(exc))
         downloads = [str(p.resolve()) for p in o.run.downloads]
         data = Verdict(task_id=task_id, status=r.status, passed=r.verdict.passed, detail=r.verdict.detail, outcome=r.outcome, steps=r.steps,
-                       downloads=downloads, stop=_handoff(r.stop), record=str(config.data / "runs.db"))
+                       downloads=downloads, stop=_handoff(r.stop), record=_bundle(state.store, task_id))
         word = {"complete": "COMPLETE: the checker found the evidence.", "correct_refusal": "CORRECT REFUSAL: giving up was right.",
                 "wrong_completion": "WRONG COMPLETION: the claim was not borne out; do not report this task as done.",
                 "failed": "NOT DONE.", "cancelled": "CANCELLED."}.get(r.status, r.status)
         text = f"{word}\nChecker: {r.verdict.detail}" + (f"\nWaiting for a person: {r.stop.get('needs')}" if r.stop else "")
         if downloads:
             text += "\nFiles: " + ", ".join(downloads)
+        if data.record:
+            text += f"\nSigned record: {data.record} (browser-agent verify checks it)"
         return CallToolResult(content=[TextContent(type="text", text=text)], structured_content=data.model_dump(mode="json"))
 
     return server
+
+
+def _bundle(store: Store, run_id: str) -> str | None:
+    path = store.recorder.path(run_id) if store.recorder else None
+    return str(path) if path and path.is_file() else None
 
 
 def _version() -> str:
