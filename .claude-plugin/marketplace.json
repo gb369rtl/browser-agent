@@ -1,0 +1,17 @@
+{
+  "name": "browser-agent",
+  "description": "browser-agent: a browser your own AI tool drives inside an envelope that code enforces, with hand-offs at logins and payments and a checker that verifies the claimed result.",
+  "owner": {
+    "name": "Geetam",
+    "url": "https://github.com/gb369rtl"
+  },
+  "plugins": [
+    {
+      "name": "browser-agent",
+      "source": "./plugins/browser-agent",
+      "description": "A guarded browser as MCP tools: an enforced task envelope, a network guard against other sites, private networks and the metadata service, hand-offs at logins, bot checks and payments, and the checker's verdict on the result.",
+      "category": "browser automation",
+      "tags": ["browser", "mcp", "security", "playwright"]
+    }
+  ]
+}

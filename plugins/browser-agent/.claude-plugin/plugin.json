@@ -1,0 +1,23 @@
+{
+  "name": "browser-agent",
+  "version": "0.1.0",
+  "description": "A guarded browser for Claude Code: the task's envelope, the network guard and the hand-off stops are enforced by the MCP server, and finish returns the checker's verdict on the claimed result.",
+  "author": {
+    "name": "Geetam",
+    "url": "https://github.com/gb369rtl"
+  },
+  "homepage": "https://github.com/gb369rtl/browser-agent#use-it-with-your-own-ai-tool",
+  "repository": "https://github.com/gb369rtl/browser-agent",
+  "keywords": ["browser", "mcp", "playwright", "security", "prompt-injection"],
+  "mcpServers": {
+    "browser-agent": {
+      "command": "uvx",
+      "args": ["--from", "git+https://github.com/gb369rtl/browser-agent", "browser-agent-mcp"],
+      "env": {
+        "BROWSER_AGENT_SITES": "${BROWSER_AGENT_SITES:-}",
+        "BROWSER_AGENT_ALLOW_PRIVATE": "${BROWSER_AGENT_ALLOW_PRIVATE:-}",
+        "BROWSER_AGENT_SESSION_KEY": "${BROWSER_AGENT_SESSION_KEY:-}"
+      }
+    }
+  }
+}
