@@ -28,6 +28,8 @@ main.page { max-width: 1180px; margin: 0 auto; padding: 4px 20px 48px; max-heigh
 .sheet > h2 { margin: 0 0 4px; font-size: 18px; line-height: 26px; }
 .sheet > p { margin: 0 0 10px; max-width: 78ch; }
 .sheet > p.sub { font-size: 14px; }
+.sheet > h3 { margin: 16px 0 2px; font-size: 15px; line-height: 22px; }
+.sheet > h3 code { font-size: 14px; }
 .intro h1 { margin: 0 0 8px; font-size: 30px; line-height: 36px; letter-spacing: -.01em; }
 .intro .lede { font-size: 17px; line-height: 27px; }
 .intro h2 { margin: 18px 0 4px; font-size: 16px; line-height: 24px; }

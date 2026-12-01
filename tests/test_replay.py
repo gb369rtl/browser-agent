@@ -183,6 +183,20 @@ def test_the_front_door_says_the_live_version_is_being_deployed_until_it_is(site
     assert index.index('href="#real">See a recorded run') < index.index('href="#yourself">Run it yourself')
 
 
+def test_the_landing_page_says_how_to_use_it_with_your_own_ai_tool(site):
+    """The MCP server and the plugin, with the same command the plugin starts, so the two cannot drift apart."""
+    index = (site / "index.html").read_text(encoding="utf-8")
+    assert 'href="#own-tool">Use it with your own AI tool</a>' in index.split('<main id="main"', 1)[1].split("</nav>")[0]
+    section = index.split('<section class="sheet" aria-labelledby="own-tool">', 1)[1].split("</section>")[0]
+    plugin = json.loads((Path(__file__).parents[1] / "plugins/browser-agent/.claude-plugin/plugin.json").read_text())
+    server = plugin["mcpServers"]["browser-agent"]
+    assert " ".join([server["command"], *server["args"]]) in section
+    for line in ("/plugin marketplace add gb369rtl/browser-agent", "/plugin install browser-agent@browser-agent",
+                 "[mcp_servers.browser-agent]", "BROWSER_AGENT_SITES", "mcpServers"):
+        assert line in section, line
+    assert "hosted version does not offer it" in section
+
+
 def test_the_front_door_links_the_live_version_once_it_is_deployed(tmp_path):
     import shutil
 
