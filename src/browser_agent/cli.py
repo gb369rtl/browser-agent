@@ -9,6 +9,9 @@
     browser-agent replay [--out _site]           the replay pages: a static site of the recorded runs in replay/
     browser-agent replay --record                export the runs replay/replay.yaml names from data/runs.db into replay/data/
     browser-agent verify BUNDLE [--key KEY]      check a run's signed record: unchanged, and whose key signed it
+    browser-agent recipe save RUN_ID --name N    save a run the checker passed as a recipe (signed)
+    browser-agent recipe run NAME [--demo]       replay it with no model, under the same envelope, checked by the checker
+    browser-agent recipe list                    the saved recipes
 
 Without --llm the agent is the rule-based stand-in (no key). With --llm, for example
 anthropic:claude-opus-5-5, the model's key comes from the environment.
@@ -96,6 +99,15 @@ def main(argv: list[str] | None = None) -> int:
     vf.add_argument("--data", type=Path, default=DATA, help="the data folder whose record key counts as this machine's (default ./data); "
                                                            "the MCP server's folder is checked too")
     vf.add_argument("--print-key", action="store_true", help="print this machine's public record key, to give to whoever checks your records")
+    rc = sub.add_parser("recipe", help="verified recipes: save a run that passed, replay it with no model, checked every time")
+    rc.add_argument("what", choices=["save", "run", "list"])
+    rc.add_argument("target", nargs="?", help="save: the run's id; run: the recipe's name or file")
+    rc.add_argument("--name", help="save: the recipe's name (lower-case letters, digits, '-' and '_')")
+    rc.add_argument("--data", type=Path, default=DATA, help="the run store and recipes/ folder (default ./data, or BROWSER_AGENT_DATA)")
+    rc.add_argument("--demo", action="store_true", help="run: start the demo sites on their usual ports (8051-8053) first, for recipes "
+                                                       "saved from the console's demo runs")
+    rc.add_argument("--allow-private", action="store_true", help="run: let the replay reach loopback and private addresses")
+    rc.add_argument("--show", action="store_true", help="run: show the browser window")
     args = p.parse_args(argv)
 
     if args.command == "serve":
@@ -106,6 +118,8 @@ def main(argv: list[str] | None = None) -> int:
         return replay(args)
     if args.command == "verify":
         return verify(args)
+    if args.command == "recipe":
+        return recipe(args)
 
     if args.command == "sites":
         from .sites.run import demo_sites
@@ -225,6 +239,71 @@ def verify(args: argparse.Namespace) -> int:
     report = check_bundle(args.bundle, known=local_public_keys(args.data, user_data()), given=args.key)
     print(say(report, args.bundle))
     return report.code
+
+
+def recipe(args: argparse.Namespace) -> int:
+    from . import recipe as rc
+    from .record import KEY_FILE, Signer
+    from .store import Store
+
+    folder, signer = args.data / "recipes", Signer.load_or_create(args.data / KEY_FILE)
+    try:
+        if args.what == "list":
+            found = rc.listed(folder)
+            print("\n".join(f"{r['name']:28} {r['steps']:>3} steps  {', '.join(r['sites'])}  {r['goal']}" for r in found) or "no recipes saved")
+            return 0
+        if not args.target:
+            raise rc.RecipeError("Give the run's id (save) or the recipe's name (run).")
+        if args.what == "save":
+            store = Store(args.data / "runs.db")
+            try:
+                run = store.run(args.target)
+            except KeyError:
+                raise rc.RecipeError(f"There is no run {args.target!r} in {args.data / 'runs.db'}.") from None
+            path = rc.save(rc.from_run(run, args.name or run["run"]["task_id"]), folder, signer)
+            print(f"saved {path}; replay it with: browser-agent recipe run {path.stem}")
+            return 0
+        result = run_recipe(args, rc.load(args.target, folder, signer))
+    except rc.RecipeError as exc:
+        print(f"browser-agent recipe: {exc}", file=sys.stderr)
+        return 2
+    print(f"{result.status} ({result.outcome}) after {result.steps} steps, no model; check: {result.verdict.detail}")
+    if result.stop:
+        print(f"stopped for a person: {result.stop['reason']}\n{result.stop['needs']}")
+    return 0 if result.status == "complete" else 1
+
+
+def run_recipe(args: argparse.Namespace, recipe: dict):
+    """Replay a recipe with no model: through the same envelope, guard and checker, sealed into a signed record."""
+    from .guarded import GuardedRun
+    from .measure import Harness
+    from .netguard import site_problem
+    from .recipe import RecipeError, replay, task_of
+    from .record import KEY_FILE, Recorder, Signer
+    from .sessions import Sessions
+    from .sites.run import demo_sites
+    from .store import Store
+
+    task = task_of(recipe)
+    allow_private = args.allow_private or args.demo
+    for origin in task.envelope.origins:
+        if (why := site_problem(origin, allow_private)):
+            raise RecipeError(f"The recipe's site {origin} is refused: {why}.")
+
+    def go(store: Store, sessions: Sessions):
+        run = GuardedRun(task, store=store, work=args.data, sessions=sessions, driver="recipe (no model)", source="recipe",
+                         headless=not args.show, allow_private=allow_private,
+                         route=[f"recipe '{recipe['name']}', saved from run {recipe.get('from_run')}", "browser, replayed with no model"])
+        return replay(recipe, run)
+
+    if args.demo:
+        with demo_sites(PORTS) as sites:
+            h = Harness(sites, args.data, Store(args.data / "runs.db"), headless=not args.show)
+            h.reset()
+            return go(h.store, h.sessions)
+    store = Store(args.data / "runs.db")
+    store.recorder = Recorder(store, args.data / "runs", Signer.load_or_create(args.data / KEY_FILE))
+    return go(store, Sessions(args.data / "sessions"))
 
 
 def replay(args: argparse.Namespace) -> int:
