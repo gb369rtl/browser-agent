@@ -319,6 +319,7 @@ Measured on 2026-11-30, image `browser-agent:dev` for linux/amd64 on the build s
 | Memory, idle after start (`docker stats`) | 58 MiB | |
 | Memory, idle after a session of runs (`docker stats`) | 70-128 MiB | |
 | Memory, peak over a visitor session (the container's `memory.peak`: two stand-in journeys at desktop and phone size, then runs with a key against a fake Anthropic server, among them a 15-step run, while a second visitor was told it was busy) | 301 MiB | 1.3 GB |
+| Memory after the exact approvals and the signed record, 2026-12-01, same machine and image build (`browser-agent:dev`, linux/amd64): idle after start; then the container's `memory.peak` over two stand-in journeys, desktop and phone, each waiting on an approval, sending the change and downloading the signed record | 54 MiB idle, 235 MiB peak | 1.3 GB |
 | Cold start, `docker start` to `/healthz` 200 (three starts) | 1.18, 1.18, 1.16 s | 30 s |
 
 ## The demo sites and the task set
