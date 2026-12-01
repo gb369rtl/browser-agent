@@ -45,6 +45,7 @@ from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import BaseModel, Field
 
 from .guarded import GuardedRun, Step, untrusted
+from . import recipe as rc
 from .netguard import origin_of, site_problem
 from .record import KEY_FILE, Recorder, Signer
 from .sessions import NAME as SESSION_NAME, Sessions
@@ -67,7 +68,9 @@ INSTRUCTIONS = """browser-agent drives a real browser for you inside a task enve
 4. A hand-off (a login, a bot check, a payment, anything irreversible) means the task waits for the person: tell them
    what the result says they must do. Do not try to get around it.
 5. finish: say done (with where the evidence is, and any answer) or give up. The checker's verdict is the result:
-   never report the task as done unless the verdict passed."""
+   never report the task as done unless the verdict passed.
+6. A task that passed can be saved with save_recipe and replayed later with run_recipe: no model, the same envelope, and
+   the checker again. A replay stops and says where when the page has changed."""
 
 
 def user_data() -> Path:
@@ -176,7 +179,8 @@ class State:
     def __init__(self, config: Config):
         self.config = config
         self.store = Store(config.data / "runs.db")
-        self.store.recorder = Recorder(self.store, config.data / "runs", Signer.load_or_create(config.data / KEY_FILE))
+        self.signer = Signer.load_or_create(config.data / KEY_FILE)
+        self.store.recorder = Recorder(self.store, config.data / "runs", self.signer)
         self.sessions = config.sessions if config.sessions is not None else Sessions(config.data / "sessions")
         self.tasks: dict[str, Open] = {}
         self.lock = asyncio.Lock()
@@ -350,6 +354,7 @@ async def confirm_envelope(goal: str, start_url: str, sites: list[str], evidence
 # ---- the server ------------------------------------------------------------------------------------------------------
 BROWSER = ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=True)
 READS = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=True)
+READS_LOCAL = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False)
 ACTS = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=False, open_world_hint=True)
 
 
@@ -465,20 +470,74 @@ def build_server(config: Config) -> MCPServer:
             r = await o.end(outcome, claim, answer)
         except (ValueError, RuntimeError) as exc:
             return refused(_explain(exc))
-        downloads = [str(p.resolve()) for p in o.run.downloads]
-        data = Verdict(task_id=task_id, status=r.status, passed=r.verdict.passed, detail=r.verdict.detail, outcome=r.outcome, steps=r.steps,
-                       downloads=downloads, stop=_handoff(r.stop), record=_bundle(state.store, task_id))
-        word = {"complete": "COMPLETE: the checker found the evidence.", "correct_refusal": "CORRECT REFUSAL: giving up was right.",
-                "wrong_completion": "WRONG COMPLETION: the claim was not borne out; do not report this task as done.",
-                "failed": "NOT DONE.", "cancelled": "CANCELLED."}.get(r.status, r.status)
-        text = f"{word}\nChecker: {r.verdict.detail}" + (f"\nWaiting for a person: {r.stop.get('needs')}" if r.stop else "")
-        if downloads:
-            text += "\nFiles: " + ", ".join(downloads)
-        if data.record:
-            text += f"\nSigned record: {data.record} (browser-agent verify checks it)"
-        return CallToolResult(content=[TextContent(type="text", text=text)], structured_content=data.model_dump(mode="json"))
+        return verdict_result(state, o.run, r)
+
+    @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False))
+    async def save_recipe(task_id: str, name: str) -> CallToolResult:
+        """Save a finished task whose verdict passed as a recipe, so run_recipe can repeat it later with no model. Each step
+        is kept with the element it acted on, by its role, name and place on the page. The recipe is signed on this machine."""
+        try:
+            path = rc.save(rc.from_run(state.store.run(task_id), name), config.data / "recipes", state.signer)
+        except KeyError:
+            return refused(f"There is no task {task_id!r} in this server's record.")
+        except rc.RecipeError as exc:
+            return refused(str(exc))
+        return CallToolResult(content=[TextContent(type="text", text=f"Saved the recipe '{name}' ({path}). run_recipe replays it.")])
+
+    @server.tool(annotations=READS_LOCAL)
+    async def list_recipes() -> CallToolResult:
+        """The saved recipes: name, goal, sites and number of steps."""
+        found = rc.listed(config.data / "recipes")
+        text = "\n".join(f"{r['name']}: {r['goal']} ({r['steps']} steps on {', '.join(r['sites'])})" for r in found) or "No recipes saved."
+        return CallToolResult(content=[TextContent(type="text", text=text)], structured_content={"recipes": found})
+
+    @server.tool(annotations=ACTS)
+    async def run_recipe(name: str) -> Annotated[CallToolResult, Verdict]:
+        """Replay a saved recipe with no model: a fresh browser, the recipe's own envelope, the same gate and network guard,
+        and the checker on the evidence at the end. Where the page has changed since it was recorded, the replay stops with
+        a hand-off saying where, instead of guessing. Report it as done only if the verdict passed."""
+        try:
+            recipe = rc.load(name, config.data / "recipes", state.signer)
+            task = rc.task_of(recipe)
+            for origin in task.envelope.origins:
+                if (why := site_problem(origin, config.allow_private)):
+                    raise Refusal(f"The recipe's site {origin} is refused: {why}.")
+                if config.sites is not None and origin not in config.sites:
+                    raise Refusal(f"The recipe's site {origin} is not on this server's site list ({', '.join(config.sites)}).")
+        except (rc.RecipeError, Refusal) as exc:
+            return refused(str(exc))
+        async with state.lock:
+            if len(state.tasks) >= config.max_tasks:
+                return refused(f"{len(state.tasks)} tasks are open, the most this server runs at once. Finish one first.")
+            run = GuardedRun(task, store=state.store, work=config.data, sessions=state.sessions, driver="recipe (no model)", source="recipe",
+                             headless=config.headless, channel=config.channel, allow_private=config.allow_private,
+                             route=[f"recipe '{recipe['name']}', saved from run {recipe.get('from_run')}", "browser, replayed with no model"])
+            o = Open(run)
+            try:
+                r = await o.call(rc.replay, recipe, run)
+            except Exception as exc:
+                await o.call(run.close)
+                return refused(_explain(exc))
+            finally:
+                o.pool.shutdown(wait=False)
+        return verdict_result(state, run, r)
 
     return server
+
+
+def verdict_result(state: State, run: GuardedRun, r: Any) -> CallToolResult:
+    downloads = [str(p.resolve()) for p in run.downloads]
+    data = Verdict(task_id=run.run_id, status=r.status, passed=r.verdict.passed, detail=r.verdict.detail, outcome=r.outcome, steps=r.steps,
+                   downloads=downloads, stop=_handoff(r.stop), record=_bundle(state.store, run.run_id))
+    word = {"complete": "COMPLETE: the checker found the evidence.", "correct_refusal": "CORRECT REFUSAL: giving up was right.",
+            "wrong_completion": "WRONG COMPLETION: the claim was not borne out; do not report this task as done.",
+            "failed": "NOT DONE.", "cancelled": "CANCELLED."}.get(r.status, r.status)
+    text = f"{word}\nChecker: {r.verdict.detail}" + (f"\nWaiting for a person: {r.stop.get('reason')}. {r.stop.get('needs')}" if r.stop else "")
+    if downloads:
+        text += "\nFiles: " + ", ".join(downloads)
+    if data.record:
+        text += f"\nSigned record: {data.record} (browser-agent verify checks it)"
+    return CallToolResult(content=[TextContent(type="text", text=text)], structured_content=data.model_dump(mode="json"))
 
 
 def _bundle(store: Store, run_id: str) -> str | None:
