@@ -82,7 +82,8 @@ table.numbers { border-collapse: collapse; font-size: 14px; width: 100%; }
 .numbers .mark { color: var(--handoff); font-weight: 600; text-decoration: none; }
 .tnote { max-width: 86ch; font-size: 14px; color: var(--ink-2); margin: 8px 0 0; }
 
-pre.cmd { margin: 8px 0 10px; background: var(--rebate); color: var(--edge); font: 14px/22px var(--mono); padding: 10px 14px; overflow-x: auto; }
+pre.cmd { margin: 8px 0 10px; background: var(--rebate); color: var(--edge); font: 14px/22px var(--mono); padding: 10px 14px; overflow-x: auto;
+  white-space: pre-wrap; overflow-wrap: anywhere; }  /* a long command wraps where the window ends; copying it adds no line break */
 pre.cmd .c { color: #B9BEC4; }
 
 .foot { max-width: 1180px; margin: 14px auto 0; padding: 12px 42px 24px; color: var(--ink-2); font-size: 13px; line-height: 20px; }
