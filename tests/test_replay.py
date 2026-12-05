@@ -197,6 +197,50 @@ def test_the_landing_page_says_how_to_use_it_with_your_own_ai_tool(site):
     assert "hosted version does not offer it" in section
 
 
+def own_tool_commands(index: str) -> list[str]:
+    """The text of each command block in the landing page's own-tool section, as a visitor would copy it."""
+    import html
+
+    section = index.split('<section class="sheet" aria-labelledby="own-tool">', 1)[1].split("</section>")[0]
+    return [html.unescape(re.sub(r"<[^>]+>", "", m)) for m in re.findall(r'<pre class="cmd">(.*?)</pre>', section, re.S)]
+
+
+def test_the_long_commands_are_wrapped_and_still_copy_as_the_same_command(site):
+    """A visitor pastes what the page shows: a wrapped shell command, JSON or TOML must mean what the unwrapped one did."""
+    import tomllib
+
+    plugin = json.loads((REPO / "plugins/browser-agent/.claude-plugin/plugin.json").read_text())
+    server = plugin["mcpServers"]["browser-agent"]
+    commands = own_tool_commands((site / "index.html").read_text(encoding="utf-8"))
+    assert len(commands) == 5
+    plugin_cmd, claude_cmd, codex_toml, cursor_json, local_cmd = commands
+    assert claude_cmd.replace("\\\n", "").split() == ["claude", "mcp", "add", "--transport", "stdio", "browser-agent", "--",
+                                                       server["command"], *server["args"]]
+    codex = tomllib.loads(codex_toml)["mcp_servers"]["browser-agent"]
+    assert (codex["command"], codex["args"]) == (server["command"], server["args"])
+    assert json.loads(cursor_json) == {"mcpServers": {"browser-agent": {"command": server["command"], "args": server["args"]}}}
+
+
+@pytest.mark.parametrize("width", [1280, 768, 390])
+def test_the_own_tool_section_needs_no_sideways_scrolling(served, width):
+    """At desktop, tablet and phone (390) widths: no command block scrolls sideways and nor does the page."""
+    from playwright.sync_api import sync_playwright
+
+    problems: list[str] = []
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page(viewport={"width": width, "height": 900})
+        page.on("console", lambda m: problems.append(f"console {m.type}: {m.text}") if m.type in ("error", "warning") else None)
+        page.on("pageerror", lambda e: problems.append(f"page error: {e}"))
+        page.goto(served + "index.html", wait_until="networkidle")
+        blocks = page.evaluate("""() => [...document.querySelectorAll('section[aria-labelledby="own-tool"] pre.cmd')]
+                                   .map(p => [p.scrollWidth, p.clientWidth])""")
+        sideways = page.evaluate("() => document.documentElement.scrollWidth > window.innerWidth")
+        browser.close()
+    assert len(blocks) == 5 and all(scroll <= shown for scroll, shown in blocks), blocks
+    assert not sideways and problems == []
+
+
 def test_the_front_door_links_the_live_version_once_it_is_deployed(tmp_path):
     import shutil
 

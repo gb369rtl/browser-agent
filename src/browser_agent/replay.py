@@ -430,14 +430,17 @@ def own_tool(site: Site) -> str:
   <pre class="cmd">/plugin marketplace add gb369rtl/browser-agent
 /plugin install browser-agent@browser-agent</pre>
   <h3>Claude Code, without the plugin</h3>
-  <pre class="cmd">claude mcp add --transport stdio browser-agent -- {escape(cmd)}</pre>
+  <pre class="cmd">claude mcp add --transport stdio browser-agent -- \\
+  {escape(cmd)}</pre>
   <h3>Codex CLI: <code>~/.codex/config.toml</code></h3>
   <pre class="cmd">[mcp_servers.browser-agent]
 command = "uvx"
 args = [{escape(args)}]
 env = {{ BROWSER_AGENT_SITES = "https://portal.example.com" }}</pre>
   <h3>Cursor (<code>.cursor/mcp.json</code>) and Antigravity (<code>~/.gemini/config/mcp_config.json</code>)</h3>
-  <pre class="cmd">{{"mcpServers": {{"browser-agent": {{"command": "uvx", "args": [{escape(args)}]}}}}}}</pre>
+  <pre class="cmd">{{"mcpServers": {{"browser-agent": {{
+  "command": "uvx",
+  "args": [{escape(args)}]}}}}}}</pre>
   <h3>Or a model on your own machine</h3>
   <pre class="cmd">export LOCAL_LLM_BASE_URL=http://localhost:11434/v1    <span class="c"># Ollama, LM Studio, llama.cpp, vLLM</span>
 uv run browser-agent run invoice-november --llm local:qwen3:8b</pre>
