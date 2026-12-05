@@ -153,11 +153,14 @@ def main(argv: list[str] | None = None) -> int:
                 pass
     elif args.command == "run":
         from .measure import Harness
-        from .sites.run import demo_sites
+        from .sites.run import demo_sites, port_free
         from .store import Store
         from .tasks import load_tasks
 
-        with demo_sites() as sites:
+        # The usual ports when they are free, so a recipe saved from this run names sites `recipe run --demo` serves; other
+        # ports when something (a console) holds them.
+        usual = PORTS if all(port_free(p) for p in PORTS.values()) else None
+        with demo_sites(usual) as sites:
             h = Harness(sites, DATA, Store(DATA / "runs.db"), headless=not args.show, effort=args.effort, budget_tokens=args.budget,
                         redact=args.redact)
             task = next((t for t in load_tasks(sites=sites) if t.id == args.task), None)
@@ -348,6 +351,11 @@ def run_recipe(args: argparse.Namespace, recipe: dict):
 
     if args.demo:
         with demo_sites(PORTS) as sites:
+            elsewhere = [o for o in task.envelope.origins if o not in sites.values()]
+            if elsewhere:
+                raise RecipeError(f"The recipe's site {', '.join(elsewhere)} is not one of the demo sites ({', '.join(f'{k} {v}' for k, v in sites.items() if k != 'apps')}): "
+                                  "it was saved from a run whose sites took other ports, and nothing answers there now. Save the recipe "
+                                  "from a run in the console, or from `browser-agent run` while these ports are free.")
             h = Harness(sites, args.data, Store(args.data / "runs.db"), headless=not args.show)
             h.reset()
             return go(h.store, h.sessions)
