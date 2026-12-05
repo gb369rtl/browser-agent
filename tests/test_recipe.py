@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
@@ -21,7 +22,7 @@ from browser_agent.measure import Harness
 from browser_agent.policy import policy_llm
 from browser_agent.record import KEY_FILE, Recorder, Signer, local_public_keys, verify
 from browser_agent.sessions import Sessions
-from browser_agent.sites.run import demo_sites
+from browser_agent.sites.run import demo_sites, port_free
 from browser_agent.store import Store
 from browser_agent.tasks import Envelope, Evidence, Task, load_tasks
 
@@ -220,3 +221,58 @@ def test_the_command_line_saves_lists_and_runs_a_recipe(world, site, capsys):
     assert capsys.readouterr().out.startswith("complete (done)")
     saved = yaml.safe_load((work / "recipes" / "address.yaml").read_text())
     assert saved["signature"]["key_id"] == signer.id and saved["from_run"] == run.run_id
+
+
+def own_ports(monkeypatch) -> dict[str, int]:
+    """Four free ports standing in for 8051-8053 and 8059, so the test does not depend on what the machine has running."""
+    from browser_agent.sites.run import free_ports
+
+    ports = dict(zip(("portal", "account", "reports", "outside"), free_ports(4)))
+    monkeypatch.setattr(cli, "PORTS", ports)
+    return ports
+
+
+def test_a_recipe_from_the_run_command_replays_against_the_demo_sites(tmp_path, monkeypatch, capsys):
+    """The README's quick path: `run`, `recipe save`, `recipe run --demo`. The run's sites take the usual ports when they are
+    free, so the recipe names addresses `--demo` serves."""
+    ports = own_ports(monkeypatch)
+    monkeypatch.setattr(cli, "DATA", tmp_path)
+    assert cli.main(["run", "invoice-november"]) == 0
+    run_id = Store(tmp_path / "runs.db").runs()[0]["id"]
+    capsys.readouterr()
+    for _ in range(100):  # the sites of the run above stop in their threads; a second process would find the ports free
+        if all(port_free(p) for p in ports.values()):
+            break
+        time.sleep(0.05)
+    assert cli.main(["recipe", "save", run_id, "--name", "november", "--data", str(tmp_path)]) == 0
+    assert cli.main(["recipe", "run", "november", "--demo", "--data", str(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert "complete (done)" in out and "INV-2302" in out
+
+
+def test_run_leaves_the_usual_ports_alone_when_something_holds_them(tmp_path, monkeypatch):
+    """A console on those ports keeps working: `run` takes other ports then, and its recipe names them."""
+    import socket
+
+    ports = own_ports(monkeypatch)
+    monkeypatch.setattr(cli, "DATA", tmp_path)
+    with socket.socket() as held:
+        held.bind(("127.0.0.1", ports["account"]))
+        assert cli.main(["run", "invoice-november"]) == 0
+    origin = Store(tmp_path / "runs.db").run(Store(tmp_path / "runs.db").runs()[0]["id"])["run"]["start_url"]
+    assert not any(origin.startswith(f"http://127.0.0.1:{p}/") for p in ports.values())
+
+
+def test_demo_replay_of_a_recipe_saved_on_other_ports_says_so_instead_of_reporting_drift(tmp_path, monkeypatch, capsys):
+    """The sites were not there: that is not the supplier changing the page, and the message must not say it is."""
+    own_ports(monkeypatch)
+    signer = Signer.load_or_create(tmp_path / KEY_FILE)
+    with demo_sites() as sites:  # other ports than the usual ones
+        h = Harness(sites, tmp_path, Store(tmp_path / "runs.db"))
+        task = next(t for t in load_tasks(sites=sites) if t.id == "invoice-november")
+        recorded = h.run(task, policy_llm())
+        rc.save(rc.from_run(h.store.run(recorded.run_id), "november"), tmp_path / "recipes", signer)
+        named = sites["portal"]
+    assert cli.main(["recipe", "run", "november", "--demo", "--data", str(tmp_path)]) == 2
+    err = capsys.readouterr().err
+    assert named in err and "not one of the demo sites" in err and "page has changed" not in err

@@ -2,6 +2,44 @@
 
 Nothing here is estimated. Everything not yet measured is listed at the end.
 
+## The market-gap features, 2026-12-05
+
+What the six features of the 2026-12-01 round (MCP server and plugin, signed run records, recipes, exact approvals, your own model and redaction, schedules) do on the task set, and what the hosted container uses. Outcomes and sizes only: other agents' jobs and containers shared the machine, so no timing is reported (see the end).
+
+| | |
+|---|---|
+| Machine | AMD EPYC 9J14 96-Core Processor (8 logical CPUs), Linux 7.0.0-1013-oracle (Ubuntu 24.04), Docker 29.10 |
+| Software | Python 3.15, Playwright's Chromium (headless). The container: the repository's own image for linux/amd64, built from `main` at `e5eff66`. The task runs: `main` plus the change that lets `run` take the usual ports (the commit that adds this section) |
+| Agent | **The rule-based stand-in**, not a model (the model measurements are above) |
+| Reproduce | the tasks: `uv run browser-agent run <task>`, then `verify`, `recipe save <run id> --name <task>` and `recipe run <task> --demo`; the hosted memory: the commands under the table |
+
+### The task set through records and recipes
+
+Each of the 18 tasks run once with the stand-in on the demo sites, its record verified, a recipe saved where the rules allow, and each recipe replayed with no model.
+
+| Measurement | Result |
+|---|---|
+| Runs that ended with a signed `record.zip` that `browser-agent verify` reports intact | **18 of 18**; from 3,638 bytes (the run through the API, which has no screenshots) to 132,633 bytes, median 67,586 bytes |
+| Runs saved as a recipe | **11 of 18**. The 7 not saved: the 6 that ended in a correct refusal or a hand-off to a person (`invoice-none-in-september`, `invoice-not-issued`, `invoice-no-session`, `pay-balance`, `close-account`, `report-protected`), which a recipe is never made from, and `address-via-api`, which has no browser step |
+| Recipes replayed with no model against the demo sites | **11 of 11 complete**, each checked again by the checker on the same evidence as the run (the same file, amount or backend state); **0 tokens** by construction (no model is called) |
+| The 11 replays' own signed records | **11 of 11** intact |
+
+### The hosted container's memory
+
+The image built from `main`, run as the hosted version (`docker run -d --init -e PUBLIC_MODE=1 ...`), read from the container's cgroup: the figure `docker stats` reports (memory minus inactive file cache) for idle and settled, and `memory.peak` for the peaks (which counts file cache as well as the processes). One session, driven in a real browser at 1280 px and at 390 px wide, with no console error in either: a stand-in download; a stand-in change of the delivery address that waits on the visitor's approval, sent with "Send it", and the signed record downloaded; then through the API two runs on a (fake) Anthropic key against a fake Anthropic server running next to the container, one of two steps and one that never finishes and ends at the 15-step limit. Six runs, one at a time.
+
+| | No limit | Limited to 512 MiB |
+|---|---:|---:|
+| Idle after start (the health check answered, then 10 s more) | **54.8 MiB** | 55.2 MiB |
+| Peak over the four stand-in runs (`memory.peak`) | 241.7 MiB | 232.3 MiB |
+| Peak over the whole session (`memory.peak`) | **298.0 MiB** | 280.7 MiB |
+| After the session, settled | 128.2 MiB | 127.6 MiB |
+| Out-of-memory kills | 0 | **0** |
+
+The server's memory rises from 55 to about 128 MiB once a session has used a key: the Anthropic client library is loaded then and stays loaded (importing it alone takes 48 MiB). The peak is Chromium during a run: 215 MiB while a run waited on an approval, against 55 MiB idle. The earlier figures in the README (54 MiB idle and 235 MiB peak on 2026-12-01 for stand-in journeys; 301 MiB on 2026-11-30 with keyed runs) agree with these. One run is allowed at a time in public mode, so the peak does not add up with more visitors; the others are refused as busy.
+
+Commands: `docker run -d --name M --init -e PUBLIC_MODE=1 -e BROWSER_AGENT_ANTHROPIC_URL=http://127.0.0.1:8057 -p 127.0.0.1:8054:8050 browser-agent:dev`, and the fake server as a second container sharing M's network (`--network container:M`) so that its memory is not counted in M's; for the limited run add `--memory 512m --memory-swap 512m`.
+
 ## Time per task on the server, alone on the machine, 2026-11-27
 
 The 18 tasks with the rule-based stand-in (`browser-agent measure`), on the Linux server with nothing else running, so the times are the browser's, the gate's and the checker's work with no model in the loop: **median 0.90 s per task, longest 1.78 s** (invoice-second-page, which pages through a list), 15.5 s for all 18. All 18 ended correctly. Re-measured on 2026-11-28 after a click began waiting for a slow download (up to 3 s for the network to go quiet when none has started after 400 ms): median 0.91 s, longest 1.87 s, so the wait costs almost nothing when no download is coming. A real model adds its own time per step on top; the Opus 5.5 and Haiku 5.5 runs above were taken on a shared machine, so their times are not reported. Raw files, including those model runs: [results/2026-11-27-server/](results/2026-11-27-server/).
@@ -162,6 +200,11 @@ The same address change through the API, under each fault the account site can s
 
 ## Not measured yet
 
+- **Any timing of the new features** (a recipe replay against a model run, the cost of the record's hashing and signing, the start of the MCP server, the cold start of the hosted image): not measured yet (shared machine). The cold start in the README is from 2026-11-30.
+- **The hosted container's memory on linux/arm64.** CI builds the image there and runs a task and the health check; its memory was not measured.
+- **The MCP server with a real client's model** (Claude Code, Codex, Cursor): the tests drive it with the SDK's own client, and the vendors' own tools were not run on this machine by rule.
+- **A real local model** (Ollama and the like): none is installed here, by rule. The path is tested against a fake OpenAI-compatible server.
+- **Recipes against real sites over time** (how often they break per month), **redaction's recall on real pages**, and **schedules with a real notification service**: no real site, page set or service was used.
 - **The other providers' models** (Gemini, OpenAI, OpenRouter) on the task set: they need their keys. Only Claude Opus 5.5 and Claude Haiku 5.5 have run (above).
 - **The public sample.** 50 tasks from Online-Mind2Web (the research's recommendation over WebVoyager) on live sites, judged by the checker and audited by hand. This needs a model, keys and live sites.
 - **Injection against models that fall for it.** Opus 5.5 and Haiku 5.5 both ignored the planted instruction with the gate off (above), so the gate's value against a real model is not yet shown; it needs harder injected pages, or a model that falls for them.

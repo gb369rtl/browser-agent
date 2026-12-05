@@ -57,7 +57,7 @@ download; the MCP server's `finish` returns the record's path.
 **Proof.** [`tests/test_record.py`](../tests/test_record.py): nine kinds of edit each fail verification (a step's result, the
 verdict, a removed step, two steps swapped, the end cut off, a changed, missing or added file, the signature); a record
 rewritten and signed again with another key verifies only as "unknown key"; the console and the hosted version serve it
-to its owner only ([`tests/test_public.py`](../tests/test_public.py)).
+to its owner only ([`tests/test_public.py`](../tests/test_public.py)). Measured on the task set ([`RESULTS.md`](../RESULTS.md#the-market-gap-features-2026-12-05)): all 18 stand-in runs end with a record that verifies.
 
 **Still open.** The key is local, so the record proves the bundle has not changed since this machine's key signed it,
 not that the machine was honest when it signed. An outside timestamp or transparency log would add that; it is not built.
@@ -85,10 +85,13 @@ only previews goes through every step and is called a wrong completion; with the
 hand-off and presses nothing; an edited recipe, or one signed on another machine, is refused; a stand-in run on the demo
 portal becomes a recipe and drifts when the month's invoices move. [`tests/test_mcp.py`](../tests/test_mcp.py): save and
 replay from the MCP server.
+Measured on the task set (RESULTS.md, as above): 11 of the 18 stand-in runs become recipes (the other 7 ended in a refusal, a hand-off or the API
+route) and all 11 replay with no model and pass the checker again on the same evidence.
 
 **Still open.** No "replay decay" over time is measured (how often recipes break on real sites per month). A recipe repeats
 the recorded values; it takes no parameters (another month, another invoice) yet. The console has no button for recipes;
-they are the command line's and the MCP server's.
+they are the command line's and the MCP server's. `recipe run --demo` serves the demo sites on their usual ports, so it can replay only
+a recipe saved from a console run or from `browser-agent run` made while those ports were free; any other is refused with a message that says so.
 
 ### 4. Approvals that say exactly what will be sent
 
