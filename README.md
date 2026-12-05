@@ -320,6 +320,7 @@ Measured on 2026-11-30, image `browser-agent:dev` for linux/amd64 on the build s
 | Memory, idle after a session of runs (`docker stats`) | 70-128 MiB | |
 | Memory, peak over a visitor session (the container's `memory.peak`: two stand-in journeys at desktop and phone size, then runs with a key against a fake Anthropic server, among them a 15-step run, while a second visitor was told it was busy) | 301 MiB | 1.3 GB |
 | Memory after the exact approvals and the signed record, 2026-12-01, same machine and image build (`browser-agent:dev`, linux/amd64): idle after start; then the container's `memory.peak` over two stand-in journeys, desktop and phone, each waiting on an approval, sending the change and downloading the signed record | 54 MiB idle, 235 MiB peak | 1.3 GB |
+| Memory re-measured on 2026-12-05 (image built from `main`, linux/amd64, same machine, [`RESULTS.md`](RESULTS.md#the-market-gap-features-2026-12-05)): idle after start; then the container's `memory.peak` over one session: desktop and phone size, each a stand-in download, and a stand-in change waiting on an approval, sent, and the signed record downloaded, then two runs with a (fake) key against a fake Anthropic server, one of 15 steps | 55 MiB idle, 298 MiB peak (128 MiB once the session has ended); the same session in a container limited to 512 MiB: 281 MiB peak, 0 out-of-memory kills | 1.3 GB |
 | Cold start, `docker start` to `/healthz` 200 (three starts) | 1.18, 1.18, 1.16 s | 30 s |
 
 ## The demo sites and the task set
@@ -402,7 +403,7 @@ Doing the same chore again with a model costs the same again ("[every click cost
 4. **The checker runs after every replay.** A replay that went through every step but changed nothing (the site's Save button now only previews) is a **wrong completion**, not a success. This is why DESIGN.md's objection to recorded scripts, that "they fail silently", no longer holds ([the revised decision](DESIGN.md#decisions-and-what-i-turned-down)).
 5. **Every replay is sealed** into a signed record like any run, with the driver recorded as `recipe (no model)`. A recipe file that was edited after it was saved, or signed on another machine, is refused: a recipe is a pre-approved envelope plus actions.
 
-`recipe run --demo` starts the demo sites on their usual ports first (recipes saved from the console's runs name them); `--allow-private` lets a replay reach a loopback or private address, as the MCP server's option does. Recipes are run yourself: the hosted version does not offer them.
+`recipe run --demo` starts the demo sites on their usual ports first, so it replays a recipe saved from a console run or from `browser-agent run` (which takes those ports when they are free); a recipe that names other ports, saved while a console held them, is refused with a message that says so, not reported as a changed page; `--allow-private` lets a replay reach a loopback or private address, as the MCP server's option does. Recipes are run yourself: the hosted version does not offer them.
 
 ## Schedules: it runs by itself and tells you when it needs you
 
