@@ -175,11 +175,22 @@ def front_door(page_text: str) -> tuple[str, str]:
     return m.group(1), m.group(2)
 
 
-def test_the_front_door_says_the_live_version_is_being_deployed_until_it_is(site):
-    assert json.loads((RECORDED / "live.json").read_text()) == {"url": ""}  # committed empty until the deploy
-    href, text = front_door((site / "index.html").read_text(encoding="utf-8"))
-    assert (href, text) == ("#yourself", "Live version: being deployed")
+def test_the_committed_front_door_links_the_live_app(site):
+    assert json.loads((RECORDED / "live.json").read_text()) == {"url": "https://browser-agent.geetam.dev/"}
     index = (site / "index.html").read_text(encoding="utf-8")
+    assert front_door(index) == ("https://browser-agent.geetam.dev/", "Try it live") and "being deployed" not in index
+    assert index.index('href="#real">See a recorded run') < index.index('href="#yourself">Run it yourself')
+
+
+def test_the_front_door_says_the_live_version_is_being_deployed_until_it_is(tmp_path):
+    import shutil
+
+    root = tmp_path / "replay"
+    shutil.copytree(RECORDED, root)
+    (root / "live.json").write_text(json.dumps({"url": ""}))
+    replay.build(root, tmp_path / "site")
+    index = (tmp_path / "site" / "index.html").read_text(encoding="utf-8")
+    assert front_door(index) == ("#yourself", "Live version: being deployed")
     assert index.index('href="#real">See a recorded run') < index.index('href="#yourself">Run it yourself')
 
 
