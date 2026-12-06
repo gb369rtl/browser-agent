@@ -472,7 +472,7 @@ uv run browser-agent replay --record         # after new runs: export the runs r
 The hosted version's tests ([`tests/test_public.py`](tests/test_public.py), [`tests/test_public_page.py`](tests/test_public_page.py)) run against a fake Anthropic server ([`tests/fake_anthropic.py`](tests/fake_anthropic.py)) that answers like Anthropic, including 401, 429, "credit balance too low" and 529, so they cost nothing. A fake key goes through a whole run and is then looked for in every response, log line, file, the run store and the built site.
 
 ```sh
-uv run pytest     # 222 tests, about three minutes; the browser ones run headless Chromium against the demo sites
+uv run pytest     # 239 tests, about three minutes; the browser ones run headless Chromium against the demo sites
 ```
 
 ## Layout
