@@ -2,7 +2,7 @@
 
 A browser agent that works inside an authority envelope. Give it a task on a website and it finishes it in a real browser, but plain code checks every action against what the task allows, a network guard refuses every request to a site off the task's list, it stops and hands over to a person at a login, a bot check, a payment or anything that cannot be undone, and it reports success only after a separate checker has seen the evidence. Where an API exists it uses that first, and never applies a change twice. It ships with three self-hosted demo sites, 18 tasks (traps and an injected page among them) and a console that starts tasks, streams every step live and keeps each run as a contact sheet. It runs with no API key: the agent is then a rule-based stand-in, and the console says so.
 
-See it: https://gb369rtl.github.io/browser-agent/ (recorded runs, replayed). Try it live: https://browser-agent.geetam.dev/ (the first visit may take a few seconds while the server wakes), where you give it a task with your own Anthropic key, or watch the stand-in without one ([how it is hosted](#hosting-it-publicly)).
+See it: https://gb369rtl.github.io/browser-agent/ (recorded runs, replayed). Try it live: https://browser-agent.geetam.dev/ (it shares one small server with four other demos, so the first visit can take up to about a minute while it starts, or say the server is busy), where you give it a task with your own Anthropic key, or watch the stand-in without one ([how it is hosted](#hosting-it-publicly)).
 
 ![A run waiting at a login: the hand-off card says what the person must do and offers to resume the same run with the saved session, above the run's frames and step log](docs/console-handoff.png)
 
