@@ -276,6 +276,19 @@ def test_a_replayed_run_shows_its_gate_column_without_sideways_scrolling(served,
     assert found == [] and problems == []
 
 
+@pytest.mark.parametrize("width", [1280, 390])
+def test_a_replayed_run_has_no_loupe_over_the_final_frame_until_it_is_magnified(served, width):
+    def probe(page):
+        idle = page.locator("#loupe").is_visible()
+        page.locator("#lens").scroll_into_view_if_needed()
+        box = page.locator("#lens img").bounding_box()
+        page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        return idle, page.locator("#loupe").is_visible()
+
+    (idle, magnified), problems = replayed_run(width, served, probe)
+    assert (idle, magnified) == (False, True) and problems == []
+
+
 def test_the_front_door_links_the_live_version_once_it_is_deployed(tmp_path):
     import shutil
 

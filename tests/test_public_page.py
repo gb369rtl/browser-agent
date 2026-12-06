@@ -151,3 +151,26 @@ def test_the_step_log_shows_its_gate_column_at_any_width(page):
         seen[width] = gate_hidden(p) + ["the page scrolls sideways"] * sideways(p)
     assert seen == {w: [] for w in WIDTHS}
     assert problems == []
+
+
+@pytest.mark.parametrize("motion", ["no-preference", "reduce"])
+def test_the_loupe_shows_only_while_something_is_magnified(page, motion):
+    """At rest the loupe is not on the final frame (it used to sit over a fragment of the page's corner). It appears under the pointer,
+    showing the screenshot at real size, and goes when the pointer leaves, whether or not the visitor prefers reduced motion."""
+    p, _, problems = page
+    p.emulate_media(reduced_motion=motion)
+    finished_run(p)
+    for width in (390, 1280):
+        p.set_viewport_size({"width": width, "height": 900})
+        assert p.locator("#lens img").is_visible() and not p.locator("#loupe").is_visible(), width
+    p.locator("#lens").scroll_into_view_if_needed()
+    frame = p.locator("#lens img").bounding_box()
+    x, y = frame["x"] + frame["width"] * 0.6, frame["y"] + frame["height"] * 0.5
+    p.mouse.move(x, y)
+    assert p.locator("#loupe").is_visible()
+    glass = p.locator("#loupe").bounding_box()
+    assert glass["x"] <= x <= glass["x"] + glass["width"] and glass["y"] <= y <= glass["y"] + glass["height"]
+    assert "shots/" in p.locator("#loupe").evaluate("el => el.style.backgroundImage")  # the screenshot itself, at its real size
+    p.mouse.move(2, 2)
+    assert not p.locator("#loupe").is_visible()
+    assert problems == []
