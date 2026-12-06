@@ -17,6 +17,7 @@ from browser_agent.sites.run import demo_sites, free_port
 from browser_agent.store import Store
 
 from fake_anthropic import fake_anthropic
+from layout_probe import cut_off, sideways
 
 KEY = "sk-ant-test-Pg8Hd3Lm5Qw7Rt2Yx4Bn6Vc"
 DONE = """() => { const w = document.querySelector('#run:not([hidden]) #status .word:not(.stand)');
@@ -111,4 +112,30 @@ def test_a_run_with_a_key_shows_its_spend_and_the_key_stays_in_the_tab(page, hos
     p.click("#end-session")
     p.wait_for_selector("#lost:not([hidden])")
     assert "deleted" in p.locator("#lost").inner_text() and p.locator("#runs li.empty").count() == 1
+    assert problems == []
+
+
+WIDTHS = (1280, 768, 390)
+MANY_RUNS = "() => { const ul = document.querySelector('#runs'); const li = ul.querySelector('li'); for (let i = 0; i < 9; i++) ul.append(li.cloneNode(true)); }"
+
+
+def finished_run(p):
+    p.click("#try-stand-in")
+    p.wait_for_function(DONE, timeout=60000)
+
+
+def test_the_end_session_button_is_not_cut_off_by_the_runs_panel_at_any_width(page):
+    """After one run, and with ten listed (the most an address may start in an hour), in a 1280, 768 and 390 px window: the button that
+    deletes the visitor's runs is wholly inside the panel it sits in, and the page does not scroll sideways."""
+    p, _, problems = page
+    finished_run(p)
+    seen: dict[int, list[str]] = {}
+    for width in WIDTHS:
+        p.set_viewport_size({"width": width, "height": 900})
+        found = seen[width] = [f"one run: {why}" for why in cut_off(p, "#end-session")]
+        p.evaluate(MANY_RUNS)
+        found += [f"ten runs: {why}" for why in cut_off(p, "#end-session")]
+        found += ["the page scrolls sideways"] * sideways(p)
+        p.evaluate("() => document.querySelectorAll('#runs li:nth-child(n+2)').forEach((li) => li.remove())")
+    assert seen == {w: [] for w in WIDTHS}
     assert problems == []

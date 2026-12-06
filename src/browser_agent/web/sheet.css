@@ -32,7 +32,11 @@ a { color: var(--loupe); }
 .rebate :focus-visible, .strip :focus-visible { outline-color: var(--edge); }
 
 .wrap { display: grid; grid-template-columns: 300px 1fr; min-height: calc(100vh - 30px); }
-.runs { background: var(--sheet); border-right: 1px solid var(--rule); overflow: auto; max-height: calc(100vh - 30px); position: sticky; top: 0; }
+.runs { background: var(--sheet); border-right: 1px solid var(--rule); overflow: auto; max-height: calc(100vh - 30px); position: sticky; top: 0;
+  display: flex; flex-direction: column; }
+/* the list of runs is what scrolls; the new-task button and the session's end button stay in view whatever the list's length */
+.runs > :not(ul) { flex: none; }
+.runs ul { min-height: 0; overflow: auto; }
 .runs .new { display: block; margin: 12px 14px; padding: 7px 12px; text-align: center; background: var(--ink); color: #fff; text-decoration: none; font-weight: 600; }
 .runs .new:hover { background: var(--loupe); }
 .runs .new[aria-current="page"] { background: var(--loupe); }
@@ -233,7 +237,8 @@ table.log { width: 100%; border-collapse: collapse; font-size: 14px; }
 
 @media (max-width: 900px) {
   .wrap { grid-template-columns: 1fr; }
-  .runs { position: static; max-height: 260px; border-right: 0; border-bottom: 1px solid var(--rule); }
+  .runs { position: static; max-height: none; border-right: 0; border-bottom: 1px solid var(--rule); }
+  .runs ul { max-height: 220px; }
   main { max-height: none; padding: 12px 10px 32px; }
   .head { grid-template-columns: 1fr 1fr; }
   .viewer, .evidence { grid-template-columns: 1fr; }
