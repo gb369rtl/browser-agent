@@ -439,7 +439,8 @@
       ms = s.ms ? Math.round(s.ms) : "";
     }
     return `<tr data-i="${i}"${f.t === "handoff" ? ' class="guard"' : ""}><td class="n">${f.n == null ? "--" : f.n}</td><td class="mono">${esc(action)}</td>` +
-      `<td>${esc(named(target))}</td><td class="gate ${esc(gateCls)}">${esc(gate)}</td><td>${esc(named(result))}</td><td class="ms">${ms}</td></tr>`;
+      `<td>${esc(named(target))}${result ? `<span class="under">${esc(named(result))}</span>` : ""}</td><td class="gate ${esc(gateCls)}">${esc(gate)}</td>` +
+      `<td class="result">${esc(named(result))}</td><td class="ms">${ms}</td></tr>`;
   }
   function renderHead() {
     const r = S.data.run;
@@ -593,7 +594,7 @@
     S.frames = buildFrames(S.data);
     $("strip").innerHTML = S.frames.map(frameHTML).join("");
     $("strip-count").textContent = `${S.frames.length} frame${S.frames.length === 1 ? "" : "s"}`;
-    $("log").innerHTML = `<thead><tr><th>Step</th><th>Action</th><th>Target</th><th>Gate</th><th>Result</th><th>ms</th></tr></thead><tbody>` +
+    $("log").innerHTML = `<thead><tr><th>Step</th><th>Action</th><th>Target</th><th>Gate</th><th class="result">Result</th><th class="ms">ms</th></tr></thead><tbody>` +
       S.frames.map(logRow).join("") + `</tbody>`;
     S.frames.forEach((f) => S.shown.add(f.key));
     if (S.follow) S.current = Math.max(0, S.frames.length - 1 - (S.frames.at(-1)?.t === "next" ? 1 : 0));

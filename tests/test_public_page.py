@@ -17,7 +17,7 @@ from browser_agent.sites.run import demo_sites, free_port
 from browser_agent.store import Store
 
 from fake_anthropic import fake_anthropic
-from layout_probe import cut_off, sideways
+from layout_probe import cut_off, gate_hidden, sideways
 
 KEY = "sk-ant-test-Pg8Hd3Lm5Qw7Rt2Yx4Bn6Vc"
 DONE = """() => { const w = document.querySelector('#run:not([hidden]) #status .word:not(.stand)');
@@ -137,5 +137,17 @@ def test_the_end_session_button_is_not_cut_off_by_the_runs_panel_at_any_width(pa
         found += [f"ten runs: {why}" for why in cut_off(p, "#end-session")]
         found += ["the page scrolls sideways"] * sideways(p)
         p.evaluate("() => document.querySelectorAll('#runs li:nth-child(n+2)').forEach((li) => li.remove())")
+    assert seen == {w: [] for w in WIDTHS}
+    assert problems == []
+
+
+def test_the_step_log_shows_its_gate_column_at_any_width(page):
+    """The Gate heading and every Gate cell are on screen in the log's own box, at 1280, 768 and 390 px, with no sideways scroll for the page."""
+    p, _, problems = page
+    finished_run(p)
+    seen: dict[int, list[str]] = {}
+    for width in WIDTHS:
+        p.set_viewport_size({"width": width, "height": 900})
+        seen[width] = gate_hidden(p) + ["the page scrolls sideways"] * sideways(p)
     assert seen == {w: [] for w in WIDTHS}
     assert problems == []

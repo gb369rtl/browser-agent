@@ -1,5 +1,5 @@
 """What a visitor can actually see of the contact sheet, measured in a real browser: whether a control is cut off by a scrolling
-box around it. Shared by the hosted-page and replay-page tests."""
+box around it, and whether the step log's Gate column is on screen. Shared by the hosted-page and replay-page tests."""
 
 from __future__ import annotations
 
@@ -17,11 +17,27 @@ CUT_OFF = """(selector) => {
   return out;
 }"""
 
+# the Gate heading and every Gate cell, each wholly inside the box the log scrolls in, with the page itself not scrolling sideways
+GATE_SHOWN = """() => {
+  const box = document.querySelector('.log-wrap').getBoundingClientRect(), out = [];
+  const cells = [...document.querySelectorAll('#log th:nth-child(4), #log td.gate')];
+  if (cells.length < 2) return ['no Gate column'];
+  for (const c of cells) {
+    const r = c.getBoundingClientRect();
+    if (r.left < box.left - 0.5 || r.right > box.right + 0.5) out.push(c.textContent + ' ' + Math.round(r.left) + '-' + Math.round(r.right) + ' of ' + Math.round(box.left) + '-' + Math.round(box.right));
+  }
+  return out;
+}"""
+
 SIDEWAYS = "() => document.documentElement.scrollWidth > window.innerWidth"
 
 
 def cut_off(page, selector: str) -> list[str]:
     return page.evaluate(CUT_OFF, selector)
+
+
+def gate_hidden(page) -> list[str]:
+    return page.evaluate(GATE_SHOWN)
 
 
 def sideways(page) -> bool:

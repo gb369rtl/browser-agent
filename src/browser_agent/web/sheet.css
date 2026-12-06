@@ -203,6 +203,7 @@ table.log { width: 100%; border-collapse: collapse; font-size: 14px; }
 .log tbody tr { cursor: pointer; }
 .log td.n, .log td.ms { font: 13px var(--mono); text-align: right; }
 .log td.gate { font: 12px/20px var(--mono); white-space: nowrap; }
+.log .under { display: none; }
 .log td.gate.block, .log td.gate.handoff, .log tr.guard td { color: var(--handoff); }
 .log tr[aria-current="true"] td { background: #F4F7F9; }
 .log tr[aria-current="true"] td.n { background: var(--rebate); color: var(--edge); }  /* printed like the frame's edge code */
@@ -250,7 +251,14 @@ table.log { width: 100%; border-collapse: collapse; font-size: 14px; }
   .proof { grid-template-columns: 1fr; }
   .start { padding: 12px; }
 }
-@media (max-width: 520px) { .head { grid-template-columns: 1fr; } .rebate { gap: 2px 16px; } table.log { min-width: 620px; } }
+@media (max-width: 520px) {
+  .head { grid-template-columns: 1fr; } .rebate { gap: 2px 16px; }
+  /* the step log fits the phone instead of running off its edge: each step's result moves under its target, the timing is left to the
+     frames above, and the Gate column keeps its place */
+  .log th.result, .log td.result, .log th.ms, .log td.ms { display: none; }
+  .log .under { display: block; color: var(--ink-2); font-size: 13px; line-height: 18px; }
+  .log td.gate { white-space: normal; }
+}
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important;
   transition-duration: .01ms !important; scroll-behavior: auto !important; } }
 
