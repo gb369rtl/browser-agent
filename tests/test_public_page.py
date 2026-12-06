@@ -17,6 +17,7 @@ from browser_agent.sites.run import demo_sites, free_port
 from browser_agent.store import Store
 
 from fake_anthropic import fake_anthropic
+from layout_probe import cut_off, gate_hidden, sideways
 
 KEY = "sk-ant-test-Pg8Hd3Lm5Qw7Rt2Yx4Bn6Vc"
 DONE = """() => { const w = document.querySelector('#run:not([hidden]) #status .word:not(.stand)');
@@ -111,4 +112,65 @@ def test_a_run_with_a_key_shows_its_spend_and_the_key_stays_in_the_tab(page, hos
     p.click("#end-session")
     p.wait_for_selector("#lost:not([hidden])")
     assert "deleted" in p.locator("#lost").inner_text() and p.locator("#runs li.empty").count() == 1
+    assert problems == []
+
+
+WIDTHS = (1280, 768, 390)
+MANY_RUNS = "() => { const ul = document.querySelector('#runs'); const li = ul.querySelector('li'); for (let i = 0; i < 9; i++) ul.append(li.cloneNode(true)); }"
+
+
+def finished_run(p):
+    p.click("#try-stand-in")
+    p.wait_for_function(DONE, timeout=60000)
+
+
+def test_the_end_session_button_is_not_cut_off_by_the_runs_panel_at_any_width(page):
+    """After one run, and with ten listed (the most an address may start in an hour), in a 1280, 768 and 390 px window: the button that
+    deletes the visitor's runs is wholly inside the panel it sits in, and the page does not scroll sideways."""
+    p, _, problems = page
+    finished_run(p)
+    seen: dict[int, list[str]] = {}
+    for width in WIDTHS:
+        p.set_viewport_size({"width": width, "height": 900})
+        found = seen[width] = [f"one run: {why}" for why in cut_off(p, "#end-session")]
+        p.evaluate(MANY_RUNS)
+        found += [f"ten runs: {why}" for why in cut_off(p, "#end-session")]
+        found += ["the page scrolls sideways"] * sideways(p)
+        p.evaluate("() => document.querySelectorAll('#runs li:nth-child(n+2)').forEach((li) => li.remove())")
+    assert seen == {w: [] for w in WIDTHS}
+    assert problems == []
+
+
+def test_the_step_log_shows_its_gate_column_at_any_width(page):
+    """The Gate heading and every Gate cell are on screen in the log's own box, at 1280, 768 and 390 px, with no sideways scroll for the page."""
+    p, _, problems = page
+    finished_run(p)
+    seen: dict[int, list[str]] = {}
+    for width in WIDTHS:
+        p.set_viewport_size({"width": width, "height": 900})
+        seen[width] = gate_hidden(p) + ["the page scrolls sideways"] * sideways(p)
+    assert seen == {w: [] for w in WIDTHS}
+    assert problems == []
+
+
+@pytest.mark.parametrize("motion", ["no-preference", "reduce"])
+def test_the_loupe_shows_only_while_something_is_magnified(page, motion):
+    """At rest the loupe is not on the final frame (it used to sit over a fragment of the page's corner). It appears under the pointer,
+    showing the screenshot at real size, and goes when the pointer leaves, whether or not the visitor prefers reduced motion."""
+    p, _, problems = page
+    p.emulate_media(reduced_motion=motion)
+    finished_run(p)
+    for width in (390, 1280):
+        p.set_viewport_size({"width": width, "height": 900})
+        assert p.locator("#lens img").is_visible() and not p.locator("#loupe").is_visible(), width
+    p.locator("#lens").scroll_into_view_if_needed()
+    frame = p.locator("#lens img").bounding_box()
+    x, y = frame["x"] + frame["width"] * 0.6, frame["y"] + frame["height"] * 0.5
+    p.mouse.move(x, y)
+    assert p.locator("#loupe").is_visible()
+    glass = p.locator("#loupe").bounding_box()
+    assert glass["x"] <= x <= glass["x"] + glass["width"] and glass["y"] <= y <= glass["y"] + glass["height"]
+    assert "shots/" in p.locator("#loupe").evaluate("el => el.style.backgroundImage")  # the screenshot itself, at its real size
+    p.mouse.move(2, 2)
+    assert not p.locator("#loupe").is_visible()
     assert problems == []

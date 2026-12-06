@@ -19,6 +19,7 @@ import yaml
 from browser_agent import replay
 from browser_agent.cli import main
 from browser_agent.store import Store
+from layout_probe import gate_hidden, sideways
 
 REPO = Path(__file__).resolve().parent.parent
 RECORDED = REPO / "replay"
@@ -250,6 +251,42 @@ def test_the_own_tool_section_needs_no_sideways_scrolling(served, width):
         browser.close()
     assert len(blocks) == 5 and all(scroll <= shown for scroll, shown in blocks), blocks
     assert not sideways and problems == []
+
+
+def replayed_run(width: int, served: str, probe):
+    """Open the replayed download run in a window `width` px wide and return what `probe(page)` finds, with any console problems."""
+    from playwright.sync_api import sync_playwright
+
+    problems: list[str] = []
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page(viewport={"width": width, "height": 900})
+        page.on("console", lambda m: problems.append(f"console {m.type}: {m.text}") if m.type in ("error", "warning") else None)
+        page.on("pageerror", lambda e: problems.append(f"page error: {e}"))
+        page.goto(served + "download.html", wait_until="networkidle")
+        page.wait_for_selector("#lens img")
+        found = probe(page)
+        browser.close()
+    return found, problems
+
+
+@pytest.mark.parametrize("width", [1280, 768, 390])
+def test_a_replayed_run_shows_its_gate_column_without_sideways_scrolling(served, width):
+    found, problems = replayed_run(width, served, lambda page: gate_hidden(page) + ["the page scrolls sideways"] * sideways(page))
+    assert found == [] and problems == []
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_a_replayed_run_has_no_loupe_over_the_final_frame_until_it_is_magnified(served, width):
+    def probe(page):
+        idle = page.locator("#loupe").is_visible()
+        page.locator("#lens").scroll_into_view_if_needed()
+        box = page.locator("#lens img").bounding_box()
+        page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        return idle, page.locator("#loupe").is_visible()
+
+    (idle, magnified), problems = replayed_run(width, served, probe)
+    assert (idle, magnified) == (False, True) and problems == []
 
 
 def test_the_front_door_links_the_live_version_once_it_is_deployed(tmp_path):

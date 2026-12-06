@@ -16,7 +16,6 @@
     if (S.config && S.config.public) for (const v of Object.values(S.config.sites || {})) s = s.split(v.url).join(v.label.replace(/^the /, ""));
     return s;
   };
-  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
 
   const S = { config: null, tasks: [], runs: [], data: null, frames: [], current: 0, follow: true, shown: new Set(), es: null,
     thinking: 0, cancelling: false, draftTouched: false, goalTimer: 0, goalSeq: 0, key: "", busyTimer: 0 };
@@ -439,7 +438,8 @@
       ms = s.ms ? Math.round(s.ms) : "";
     }
     return `<tr data-i="${i}"${f.t === "handoff" ? ' class="guard"' : ""}><td class="n">${f.n == null ? "--" : f.n}</td><td class="mono">${esc(action)}</td>` +
-      `<td>${esc(named(target))}</td><td class="gate ${esc(gateCls)}">${esc(gate)}</td><td>${esc(named(result))}</td><td class="ms">${ms}</td></tr>`;
+      `<td>${esc(named(target))}${result ? `<span class="under">${esc(named(result))}</span>` : ""}</td><td class="gate ${esc(gateCls)}">${esc(gate)}</td>` +
+      `<td class="result">${esc(named(result))}</td><td class="ms">${ms}</td></tr>`;
   }
   function renderHead() {
     const r = S.data.run;
@@ -559,8 +559,8 @@
     const last = [...S.frames].reverse().find((f) => f.shot);
     const file = found.file && r.run_dir ? `<p><a href="files/${encodeURIComponent(r.run_dir)}/${encodeURIComponent(found.file)}">Download ${esc(found.file)}</a>, the file the agent fetched</p>` : "";
     const req = found.request ? `<p class="mono">${esc(found.request.join(" "))}</p>` : "";
-    const lens = last ? `<figure class="lens" id="lens"><img src="${shotUrl(last.shot)}" alt="The final frame" width="220" height="137"><span class="loupe" id="loupe" aria-hidden="true"></span>` +
-      `<figcaption>final frame, at real size in the loupe${reduced.matches ? "" : "; move over it to read"}</figcaption></figure>` : "";
+    const lens = last ? `<figure class="lens" id="lens"><img src="${shotUrl(last.shot)}" alt="The final frame" width="220" height="137"><span class="loupe" id="loupe" aria-hidden="true" hidden></span>` +
+      `<figcaption>final frame, at real size in the loupe; move over it to read</figcaption></figure>` : "";
     $("evidence").innerHTML = claim + `<section><h3>The checker</h3><div class="proof"><div><p class="verdict ${ev.passed ? "pass" : "fail"}">${ev.passed ? "PASS" : "FAIL"}</p>` +
       `<p>${esc(ev.detail)}</p>${file}${req}</div>${lens}</div>` +
       (wrong ? `<p class="caught">Wrong completion caught: the agent said done, the evidence says otherwise.</p>` : "") +
@@ -573,7 +573,9 @@
     const lens = $("lens"), loupe = $("loupe");
     if (!lens || !loupe) return;
     const img = lens.querySelector("img");
-    // The loupe shows the screenshot at its real size, so the page's own text is readable inside it.
+    // The loupe shows the screenshot at its real size, so the page's own text is readable inside it. It is there only while a pointer is
+    // over the frame; at rest nothing is being magnified, so nothing is shown. Following a pointer is not animation, so this holds
+    // when the visitor prefers reduced motion too.
     const place = (x, y) => {
       const w = img.clientWidth, h = img.clientHeight, nw = img.naturalWidth || w * 2, nh = img.naturalHeight || h * 2;
       loupe.style.backgroundImage = `url("${img.src}")`;
@@ -582,18 +584,17 @@
       loupe.style.top = `${Math.max(0, Math.min(h - 120, y - 60))}px`;
       loupe.style.backgroundPosition = `${-(x * nw / w - 60)}px ${-(y * nh / h - 60)}px`;
     };
-    // the still crop: near the top left of the page, where its heading and any confirmation sit
-    const still = () => place(img.clientWidth * 0.12, img.clientWidth * 0.08);
-    if (img.complete) still(); else img.addEventListener("load", still, { once: true });
-    if (reduced.matches) return;
-    lens.addEventListener("mousemove", (e) => { const b = img.getBoundingClientRect(); place(e.clientX - b.left, e.clientY - b.top); });
-    lens.addEventListener("mouseleave", still);
+    const over = (e) => { const b = img.getBoundingClientRect(); place(e.clientX - b.left, e.clientY - b.top); loupe.hidden = false; };
+    img.addEventListener("pointerenter", over);
+    img.addEventListener("pointermove", over);
+    img.addEventListener("pointerleave", () => { loupe.hidden = true; });
+    img.addEventListener("pointercancel", () => { loupe.hidden = true; });
   }
   function renderStrip() {
     S.frames = buildFrames(S.data);
     $("strip").innerHTML = S.frames.map(frameHTML).join("");
     $("strip-count").textContent = `${S.frames.length} frame${S.frames.length === 1 ? "" : "s"}`;
-    $("log").innerHTML = `<thead><tr><th>Step</th><th>Action</th><th>Target</th><th>Gate</th><th>Result</th><th>ms</th></tr></thead><tbody>` +
+    $("log").innerHTML = `<thead><tr><th>Step</th><th>Action</th><th>Target</th><th>Gate</th><th class="result">Result</th><th class="ms">ms</th></tr></thead><tbody>` +
       S.frames.map(logRow).join("") + `</tbody>`;
     S.frames.forEach((f) => S.shown.add(f.key));
     if (S.follow) S.current = Math.max(0, S.frames.length - 1 - (S.frames.at(-1)?.t === "next" ? 1 : 0));
